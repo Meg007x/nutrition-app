@@ -1,6 +1,6 @@
 import { StyleSheet } from "react-native";
 
-export const ORANGE = "#F28A1A";
+export const ORANGE = "#F5A400";
 export const BG = "#F4F4F4";
 export const WHITE = "#FFFFFF";
 export const BLUE = "#5A9AF4";

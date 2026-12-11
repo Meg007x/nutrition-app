@@ -1,7 +1,7 @@
 import { StyleSheet, Platform } from "react-native";
 import { Brand } from "../constants/theme";
 
-export const ORANGE = Brand.primary;
+export const ORANGE = "#F5A400";
 export const GREEN = "#2e7d32";
 export const BG = "#EFEFEF"; 
 
@@ -97,22 +97,6 @@ export const styles = StyleSheet.create({
   disabledButton: {
     opacity: 0.4,
   },
-  devContainer: {
-    marginTop: 40,
-    padding: 14,
-    borderWidth: 2,
-    borderColor: "#000000",
-    borderRadius: 10,
-    borderStyle: "dashed",
-    backgroundColor: "#E6E6E6",
-  },
-  devButton: {
-    backgroundColor: "#000000", 
-    paddingVertical: 8,
-    paddingHorizontal: 16,
-    borderRadius: 8,
-  },
-
   // ==========================================
   // 🟢 สไตล์จัดการสีและฟอนต์บังคับ (แก้ตัวหนังสือจางแบบเด็ดขาด)
   // ==========================================
@@ -130,13 +114,6 @@ export const styles = StyleSheet.create({
   textWhite: {
     color: "#ffffff",
     opacity: 1,
-    fontWeight: "bold",
-    fontFamily: "NotoSansThaiBold",
-  },
-  textWhiteSmall: {
-    color: "#ffffff",
-    opacity: 1,
-    fontSize: 12,
     fontWeight: "bold",
     fontFamily: "NotoSansThaiBold",
   },

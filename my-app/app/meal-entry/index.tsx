@@ -240,7 +240,7 @@ export default function MealEntryScreen() {
           <Text style={styles.itemPortion}>{buildPortionText(item)}</Text>
         </View>
 
-        <Text style={styles.itemKcal}>{Number(item.nutrition?.kcal || 0)} kcal</Text>
+        <Text style={styles.itemKcal}>ประมาณ {Number(item.nutrition?.kcal || 0)} kcal</Text>
       </View>
     );
   };
@@ -257,7 +257,7 @@ export default function MealEntryScreen() {
       <View style={styles.summaryCard}>
         <Text style={styles.summaryMeal}>มื้อ{selectedMealType}</Text>
         <Text style={styles.summaryDate}>{selectedDate}</Text>
-        <Text style={styles.summaryKcal}>พลังงานรวม {totals.kcal} kcal</Text>
+        <Text style={styles.summaryKcal}>พลังงานรวมประมาณ {totals.kcal} kcal</Text>
       </View>
 
       <TouchableOpacity style={styles.addButton} onPress={handleAddFood}>

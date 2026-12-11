@@ -45,6 +45,7 @@ export type Slot = {
   meal_type: string;
 
   status?: string;
+  is_logged?: boolean;
 
   target_kcal?: number;
 
@@ -820,10 +821,12 @@ export async function logPlannedMeal(
   userId: string,
   date: string,
   mealType: string,
-  slot: Slot
+  slot: Slot,
+  planId: string,
+  slotIndex: number
 ) {
-  if (!userId || !date || !mealType) {
-    throw new Error("ข้อมูลไม่ครบ (user_id, date, meal_type)");
+  if (!userId || !date || !mealType || !planId || !Number.isInteger(slotIndex)) {
+    throw new Error("ข้อมูลไม่ครบ (user_id, date, meal_type, plan_id, slot_index)");
   }
 
   const foods: Food[] = [];
@@ -872,7 +875,16 @@ export async function logPlannedMeal(
   const response = await fetch(url, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ user_id: userId, date, meal_type: mealType, items }),
+    body: JSON.stringify({
+      user_id: userId,
+      date,
+      meal_type: mealType,
+      items,
+      source_plan_id: planId,
+      slot_index: slotIndex,
+      planned_log: true,
+      is_from_daily_plan: true,
+    }),
   });
 
   const data = await parseResponse(response);

@@ -209,7 +209,7 @@ export default function NotificationScreen() {
       <View style={{ 
         flexDirection: 'row', 
         justifyContent: 'space-around', 
-        backgroundColor: '#FFFBEF', 
+        backgroundColor: '#ffffff', 
         borderTopWidth: 1, 
         borderTopColor: '#EFEFEF', 
         paddingVertical: 10 

@@ -7,24 +7,77 @@ import { ThemedText } from "@/components/themed-text";
 import { styles, GREEN, ORANGE } from "@/style/cart.styles";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { API_BASE_URL } from "../constants/config";
-const INITIAL_CART: any[] = []; 
 
+const getLocalDateString = () => {
+  const date = new Date();
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+};
+
+const normalizeMealType = (mealType: string) => {
+  const normalized = mealType
+    .trim()
+    .toLowerCase()
+    .replace(/[\s_-]+/g, "")
+    .replace(/^มื้อ/, "");
+  const aliases: Record<string, string> = {
+    breakfast: "เช้า",
+    lunch: "กลางวัน",
+    dinner: "เย็น",
+    latenight: "ดึก",
+    snack: "ดึก",
+  };
+  return aliases[normalized] || normalized;
+};
+
+const getMealButtonLabel = (mealType: string) =>
+  /^มื้อ\s*/.test(mealType) ? mealType : `มื้อ${mealType}`;
 
 export default function MealCartScreen() {
   const [userId, setUserId] = useState<string | null>(null);
-  const [cartItems, setCartItems] = useState(INITIAL_CART);
+  const [cartItems, setCartItems] = useState<any[]>([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [submissionError, setSubmissionError] = useState("");
   const params = useLocalSearchParams();
 
-  const [availableMeals, setAvailableMeals] = useState<string[]>([]);
+  const [scheduledMeals, setScheduledMeals] = useState<string[]>([]);
   const [selectedMealType, setSelectedMealType] = useState<string>("มื้ออาหาร");
+  const [loggedMealTypes, setLoggedMealTypes] = useState<string[]>([]);
+  const [cartContextLoaded, setCartContextLoaded] = useState(false);
+  const [planLoaded, setPlanLoaded] = useState(false);
+  const [manualItems, setManualItems] = useState<any[]>([]);
+  const [planMealsMap, setPlanMealsMap] = useState<Record<string, any>>({});
+  const availableMeals = [...Object.keys(planMealsMap), ...scheduledMeals].filter(
+    (mealType, index, mealTypes) =>
+      mealTypes.findIndex(
+        (candidate) =>
+          normalizeMealType(candidate) === normalizeMealType(mealType)
+      ) === index
+  );
+  const selectedPlanMeal = Object.entries(planMealsMap).find(
+    ([mealType]) =>
+      normalizeMealType(mealType) === normalizeMealType(selectedMealType)
+  )?.[1];
+  const isSelectedMealLogged = loggedMealTypes.some(
+    (mealType) =>
+      normalizeMealType(mealType) === normalizeMealType(selectedMealType)
+  );
+  const isSelectedMealLocked =
+    selectedPlanMeal?.status === "skipped" ||
+    selectedPlanMeal?.status === "eaten" ||
+    Boolean(selectedPlanMeal?.is_logged) ||
+    isSelectedMealLogged;
 
   // 🟢 State สำหรับควบคุม Custom Alert ด้านบนแอป
   const [showSuccessToast, setShowSuccessToast] = useState(false);
   const [slideAnim] = useState(new Animated.Value(-100)); // เริ่มต้นซ่อนไว้เหนือขอบจอ -100
 
   useEffect(() => {
-    if (params.newFood) {
+    if (params.newFood && cartContextLoaded && planLoaded) {
+      if (isSelectedMealLocked) {
+        router.setParams({ newFood: undefined });
+        return;
+      }
+
       try {
         const parsedFood = JSON.parse(params.newFood as string);
         setCartItems((prev) => [...prev, parsedFood]);
@@ -34,13 +87,14 @@ export default function MealCartScreen() {
         console.error("Error parsing new food:", e);
       }
     }
-  }, [params.newFood]);
+  }, [params.newFood, cartContextLoaded, planLoaded, isSelectedMealLocked]);
 
   useEffect(() => {
     const fetchCartContext = async () => {
       if (!userId) return;
+      setCartContextLoaded(false);
       try {
-        const today = new Date().toISOString().split('T')[0];
+        const today = getLocalDateString();
         // ดึงเวลาปัจจุบันแบบ HH:MM
         const now = new Date();
         const currentTime = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
@@ -50,11 +104,22 @@ export default function MealCartScreen() {
         const json = await res.json();
         
         if (json.success && json.data) {
-          setAvailableMeals(json.data.available_meals);
+          setScheduledMeals(
+            Array.isArray(json.data.available_meals)
+              ? json.data.available_meals
+              : []
+          );
+          setLoggedMealTypes(
+            Array.isArray(json.data.logged_meal_types)
+              ? json.data.logged_meal_types
+              : []
+          );
           setSelectedMealType(json.data.default_meal); // เลือกมื้อให้ตรงตามเวลาปัจจุบันทันที!
         }
       } catch (error) {
         console.error("Failed to fetch cart context", error);
+      } finally {
+        setCartContextLoaded(true);
       }
     };
     fetchCartContext();
@@ -63,16 +128,27 @@ export default function MealCartScreen() {
   useEffect(() => {
     const fetchUser = async () => {
       try {
+        const storedUserId =
+          (await AsyncStorage.getItem("user_id")) ||
+          (await AsyncStorage.getItem("userId"));
         const userDataStr = await AsyncStorage.getItem("currentUser");
+        let resolvedId = storedUserId;
+
         if (userDataStr) {
           const userData = JSON.parse(userDataStr);
-          const resolvedId = userData.user_id || userData.id; 
-          console.log("Cart User ID:", resolvedId); 
-          console.log("Cart Screen - ดึง User ID สำเร็จแล้ว ได้ไอดีเป็น:", resolvedId);
-          
-          if (resolvedId) {
-            setUserId(resolvedId);
-          }
+          resolvedId =
+            resolvedId ||
+            userData.user_id ||
+            userData.userId ||
+            userData._id ||
+            userData.id;
+        }
+
+        console.log("Cart User ID:", resolvedId);
+        console.log("Cart Screen - ดึง User ID สำเร็จแล้ว ได้ไอดีเป็น:", resolvedId);
+
+        if (resolvedId) {
+          setUserId(String(resolvedId));
         }
       } catch (e) {
         console.error("Error fetching user from storage:", e);
@@ -86,8 +162,6 @@ export default function MealCartScreen() {
   // Key: meal_type (เช้า/กลางวัน/เย็น), Value: cart item
   // ====================================================
 
-  const [planMealsMap, setPlanMealsMap] = useState<Record<string, any>>({});
-
   // ====================================================
   // LOAD PLAN: Fetch today's plan and build planMealsMap
   // ====================================================
@@ -96,8 +170,10 @@ export default function MealCartScreen() {
     const loadPlan = async () => {
       if (!userId) return;
 
+      setPlanLoaded(false);
+      setPlanMealsMap({});
       try {
-        const today = new Date().toISOString().split("T")[0];
+        const today = getLocalDateString();
         const res = await fetch(
           `${API_BASE_URL}/meal/user/${encodeURIComponent(userId)}`
         );
@@ -120,76 +196,76 @@ export default function MealCartScreen() {
 
             todayPlan.slots.forEach(
               (slot: any, idx: number) => {
-                if (!slot.main_food) return;
-                if (slot.status === "eaten") return;
-
                 const mealKey =
                   slot.slot_name ||
-                  slot.meal_type;
+                  slot.meal_type ||
+                  `มื้อที่ ${idx + 1}`;
+                const planFoods = [
+                  slot.main_food,
+                  ...(Array.isArray(slot.addons) ? slot.addons : []),
+                ].filter(Boolean);
 
                 map[mealKey] = {
-                  item_id: `plan_${todayPlan.plan_id}_${idx}`,
-                  scan_session_id: "",
-                  source: "plan",
-                  food_id:
-                    slot.main_food?.food_id ||
-                    slot.current_main_food_id ||
-                    "",
-                  food_name:
-                    slot.main_food?.name ||
-                    slot.slot_name,
-                  food_name_en: "",
-                  category:
-                    slot.main_food?.category ||
-                    slot.meal_type,
-                  image_uri:
-                    slot.main_food?.image_url ||
-                    "",
-                  selected_portion: {
-                    display_text: "1 portion",
-                    gram: 0,
-                    unit: "portion",
-                    multiplier: 1,
-                  },
-                  nutrition: {
-                    kcal:
-                      slot.main_food?.kcal ||
-                      slot.target_kcal ||
-                      0,
-                    protein_g:
-                      slot.target_nutrition
-                        ?.protein_g || 0,
-                    carb_g:
-                      slot.target_nutrition
-                        ?.carb_g || 0,
-                    fat_g:
-                      slot.target_nutrition
-                        ?.fat_g || 0,
-                    fiber_g:
-                      slot.target_nutrition
-                        ?.fiber_g || 0,
-                    sodium_mg:
-                      slot.target_nutrition
-                        ?.sodium_mg || 0,
-                  },
-                  ingredients: [],
-                  _mealType:
-                    slot.meal_type,
-                  _slotName:
-                    slot.slot_name,
+                  planId: todayPlan.plan_id,
+                  slotIndex: idx,
+                  mealType: mealKey,
+                  status: slot.status || "pending",
+                  is_logged: Boolean(slot.is_logged),
+                  items: planFoods.map((food: any, foodIndex: number) => {
+                    const nutrition = food.nutrition_per_portion || {};
+                    return {
+                      item_id: `plan_${todayPlan.plan_id}_${idx}_${foodIndex}`,
+                      scan_session_id: "",
+                      source: "plan",
+                      food_id: food.food_id || "",
+                      food_name: food.name || slot.slot_name || "",
+                      food_name_en: food.name_en || "",
+                      category: food.category || slot.meal_type || "",
+                      image_uri: food.image_url || food.image || "",
+                      selected_portion: {
+                        display_text: "1 portion",
+                        gram: Number(slot.actual_weight_g || 0),
+                        unit: "portion",
+                        multiplier: Number(slot.portion_multiplier || 1),
+                      },
+                      nutrition: {
+                        kcal: Number(nutrition.kcal ?? food.kcal ?? 0),
+                        protein_g: Number(nutrition.protein_g || 0),
+                        carb_g: Number(nutrition.carb_g || 0),
+                        fat_g: Number(nutrition.fat_g || 0),
+                        fiber_g: Number(nutrition.fiber_g || 0),
+                        sodium_mg: Number(nutrition.sodium_mg || 0),
+                      },
+                      ingredients: [],
+                    };
+                  }),
                 };
               }
             );
 
             setPlanMealsMap(map);
+            const planMealTypes = Object.keys(map);
+            if (planMealTypes.length > 0) {
+              setSelectedMealType((current) =>
+                planMealTypes.find(
+                  (mealType) =>
+                    normalizeMealType(mealType) ===
+                    normalizeMealType(current)
+                ) || planMealTypes[0]
+              );
+            }
             console.log(
               "📋 Plan meals loaded:",
               Object.keys(map).join(", ")
             );
           }
+        } else {
+          setPlanMealsMap({});
         }
       } catch (e) {
         console.warn("Failed to load plan meals:", e);
+      } finally {
+        setPlanLoaded(true);
       }
     };
 
@@ -202,23 +278,19 @@ export default function MealCartScreen() {
   // (preserves manually-added items across slots)
   // ====================================================
 
-  const [manualItems, setManualItems] = useState<any[]>([]);
-
   useEffect(() => {
     if (!selectedMealType || selectedMealType === "มื้ออาหาร") return;
 
-    // Find the plan meal for this slot
-    const planMeal = planMealsMap[selectedMealType];
-
-    // Build new cart: plan meal (if exists) + manual items
-    const newCart: any[] = [];
-    if (planMeal) {
-      newCart.push(planMeal);
-    }
-    newCart.push(...manualItems);
+    const newCart = [...(selectedPlanMeal?.items || [])];
+    if (!isSelectedMealLocked) newCart.push(...manualItems);
 
     setCartItems(newCart);
-  }, [selectedMealType, planMealsMap]);
+  }, [
+    selectedMealType,
+    selectedPlanMeal,
+    isSelectedMealLocked,
+    manualItems,
+  ]);
 
   const totalKcal = cartItems.reduce((sum, item) => sum + (item.nutrition?.kcal || 0), 0);
   const totalProtein = cartItems.reduce((sum, item) => sum + (item.nutrition?.protein_g || 0), 0);
@@ -228,6 +300,11 @@ export default function MealCartScreen() {
   const totalSodium = cartItems.reduce((sum, item) => sum + (item.nutrition?.sodium_mg || 0), 0);
 
   const handleRemoveItem = (itemId: string) => {
+    if (isSelectedMealLocked) {
+      Alert.alert("มื้อนี้ถูกล็อก", "ไม่สามารถแก้ไขรายการอาหารของมื้อนี้ได้");
+      return;
+    }
+
     // Only remove from current cart view
     // Plan meals stay in planMealsMap for restoration on slot switch
     setCartItems((prev) =>
@@ -238,58 +315,51 @@ export default function MealCartScreen() {
     );
   };
 
-  const handleAddMockItem = (type: number) => {
-    const mockItem = type === 1 ? {
-      item_id: `mock_${Date.now()}`,
-      scan_session_id: "",
-      source: "scan",
-      food_id: "mock_food_01",
-      food_name: "ข้าวกะเพราไก่ไข่ดาว (จำลอง)",
-      food_name_en: "Stir-fried Basil Chicken with Rice",
-      category: "อาหารจานเดียว",
-      image_uri: "",
-      selected_portion: { display_text: "1 จาน (350 กรัม)", gram: 350, unit: "จาน", multiplier: 1 },
-      nutrition: { kcal: 620, protein_g: 28, carb_g: 65, fat_g: 22, fiber_g: 2, sodium_mg: 1200 },
-      ingredients: [{ ingredient_id: "ing_01", name: "เนื้อไก่", qty: 100, unit: "กรัม" }]
-    } : {
-      item_id: `mock_${Date.now()}`,
-      scan_session_id: "",
-      source: "scan",
-      food_id: "mock_food_02",
-      food_name: "อกไก่ย่างนุ่ม (จำลอง)",
-      food_name_en: "Grilled Chicken Breast",
-      category: "โปรตีน",
-      image_uri: "",
-      selected_portion: { display_text: "1 ชิ้น (150 กรัม)", gram: 150, unit: "ชิ้น", multiplier: 1 },
-      nutrition: { kcal: 165, protein_g: 31, carb_g: 0, fat_g: 3, fiber_g: 0, sodium_mg: 380 },
-      ingredients: [{ ingredient_id: "ing_02", name: "อกไก่", qty: 150, unit: "กรัม" }]
-    };
-    setCartItems((prev) => [...prev, mockItem]);
-    setManualItems((prev) => [...prev, mockItem]);
-  };
-
   const handleConfirmMeal = async () => {
+    setSubmissionError("");
+
+    if (isSelectedMealLocked) {
+      const message = "ไม่สามารถบันทึกมื้อนี้ซ้ำได้";
+      setSubmissionError(message);
+      Alert.alert("มื้อนี้ถูกล็อก", message);
+      return;
+    }
+
     if (cartItems.length === 0) {
-      Alert.alert("ตะกร้าว่างเปล่า", "กรุณาเพิ่มอาหารก่อนบันทึก");
+      const message = "กรุณาเพิ่มอาหารก่อนบันทึก";
+      setSubmissionError(message);
+      Alert.alert("ตะกร้าว่างเปล่า", message);
       return;
     }
 
     if (!userId) {
-      Alert.alert("ไม่พบข้อมูลผู้ใช้", "กรุณาลองเข้าสู่ระบบใหม่อีกครั้งเพื่อยืนยันตัวตน");
+      const message = "กรุณาลองเข้าสู่ระบบใหม่อีกครั้งเพื่อยืนยันตัวตน";
+      setSubmissionError(message);
+      Alert.alert("ไม่พบข้อมูลผู้ใช้", message);
       return;
     }
 
+    console.log("Submitting meal cart:", {
+      mealType: selectedPlanMeal?.mealType || selectedMealType,
+      sourcePlanId: selectedPlanMeal?.planId || null,
+      slotIndex: selectedPlanMeal?.slotIndex,
+      itemCount: cartItems.length,
+    });
     setIsSubmitting(true);
     try {
-      const today = new Date().toISOString().split('T')[0]; 
+      const today = getLocalDateString();
 
       const requestBody = {
         userId: userId,
         user_id: userId,
         items: cartItems,
         date: today,             
-        meal_type: selectedMealType, // 👈 ใช้ตัวแปรนี้แทน!
-        mealType: selectedMealType      
+        meal_type: selectedPlanMeal?.mealType || selectedMealType,
+        mealType: selectedPlanMeal?.mealType || selectedMealType,
+        source_plan_id: selectedPlanMeal?.planId || null,
+        slot_index: selectedPlanMeal?.slotIndex,
+        is_from_daily_plan: Boolean(selectedPlanMeal),
+        save_to_plan_only: true,
       };
 
       const response = await fetch(`${API_BASE_URL}/meal-logs/cart`, {
@@ -311,7 +381,7 @@ export default function MealCartScreen() {
         setCartItems([]);
         setManualItems([]);
 
-        // หน่วงเวลาให้ผู้ใช้เห็นแจ้งเตือนฟิน ๆ 1.5 วินาทีแล้วเด้งไปหน้า Dashboard
+        // ให้ผู้ใช้เห็นข้อความยืนยันก่อนเปิดหน้าแผนอาหาร
         setTimeout(() => {
           Animated.timing(slideAnim, {
             toValue: -100, // เลื่อนกล่องกลับขึ้นไปซ่อนเหมือนเดิม
@@ -319,18 +389,37 @@ export default function MealCartScreen() {
             useNativeDriver: false,
           }).start(() => {
             setShowSuccessToast(false);
-            router.replace("/(tabs)/dashboard"); // เร่งเด้งกลับหน้าหลักแดชบอร์ดอย่างปลอดภัย
+            router.replace("/(tabs)/plan");
           });
         }, 1500);
 
       } else {
         const errorData = await response.text();
         console.error("Backend Error Detail:", errorData);
-        Alert.alert("ข้อผิดพลาด", `ไม่สามารถเซฟข้อมูลลงระบบได้ (Status: ${response.status})`);
+        let errorMessage = errorData;
+        try {
+          const parsedError = JSON.parse(errorData);
+          errorMessage =
+            parsedError.error ||
+            parsedError.message ||
+            errorMessage;
+        } catch {
+          // Keep the response text when the server does not return JSON.
+        }
+        const message =
+          errorMessage ||
+          `ไม่สามารถบันทึกได้ (Status: ${response.status})`;
+        setSubmissionError(message);
+        Alert.alert("บันทึกไม่สำเร็จ", message);
       }
     } catch (error) {
       console.error(error);
-      Alert.alert("ข้อผิดพลาด", "ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ได้");
+      const message =
+        error instanceof Error
+          ? error.message
+          : "ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ได้";
+      setSubmissionError(message);
+      Alert.alert("บันทึกไม่สำเร็จ", message);
     } finally {
       setIsSubmitting(false);
     }
@@ -343,23 +432,33 @@ return (
       {showSuccessToast && (
         <Animated.View style={[localStyles.toastContainer, { top: slideAnim }]}>
           <Ionicons name="checkmark-circle" size={24} color="#ffffff" />
-          <ThemedText style={localStyles.toastText}>บันทึกมื้ออาหารสำเร็จแล้วครับ!</ThemedText>
+          <ThemedText style={localStyles.toastText}>เพิ่มลงแผนแล้ว กรุณาบันทึกที่หน้าแผนอาหาร</ThemedText>
         </Animated.View>
       )}
 
-      {/* แถบหัวข้อบนสุดคงสีขาวเดิม */}
-      <View style={styles.header}>
-        <ThemedText type="title" style={styles.textWhite}>ตะกร้าอาหาร</ThemedText>
-      </View>
+{/* แถบหัวข้อด้านบน */}
+<View style={[styles.header, { flexDirection: 'row', alignItems: 'center' }]}>
+  <TouchableOpacity
+    onPress={() => router.replace('/(tabs)/record')}
+    style={{ padding: 1, marginLeft: 12, zIndex: 1 }}
+  >
+    <Ionicons name="arrow-back" size={20} color="#ffffff" />
+  </TouchableOpacity>
 
-      {/* 🟢 Header พร้อมปุ่มกลับ */}
-      <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, paddingVertical: 12, backgroundColor: '#fff', borderBottomWidth: 1, borderBottomColor: '#eee' }}>
-        <TouchableOpacity onPress={() => router.replace('/(tabs)/dashboard')} style={{ padding: 4 }}>
-          <Ionicons name="close" size={28} color="#111" />
-        </TouchableOpacity>
-        <ThemedText type="title" style={{ flex: 1, textAlign: 'center', fontSize: 18 }}>ตะกร้ามื้ออาหาร</ThemedText>
-        <View style={{ width: 36 }} />
-      </View>
+  <ThemedText
+    type="title"
+    style={{
+      position: 'absolute',
+      left: 0,
+      right: 0,
+      textAlign: 'center',
+      fontSize: 24,
+    }}
+  >
+    ตะกร้ามื้ออาหาร
+  </ThemedText>
+</View>
+
 
       <ScrollView contentContainerStyle={styles.scrollContent}>
         
@@ -376,11 +475,16 @@ return (
             </ThemedText>
             <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap" }}>
               {availableMeals.map((meal) => {
-                const isSelected = selectedMealType === meal;
+                const isSelected =
+                  normalizeMealType(selectedMealType) ===
+                  normalizeMealType(meal);
                 return (
                   <TouchableOpacity
                     key={meal}
-                    onPress={() => setSelectedMealType(meal)}
+                    onPress={() => {
+                      setSubmissionError("");
+                      setSelectedMealType(meal);
+                    }}
                     style={{
                       paddingVertical: 6,
                       paddingHorizontal: 14,
@@ -397,25 +501,35 @@ return (
                         fontSize: 14,
                       }}
                     >
-                      มื้อ{meal}
+                      {getMealButtonLabel(meal)}
                     </ThemedText>
                   </TouchableOpacity>
                 );
               })}
               
-              {/* กรณีที่วันนี้บันทึกทานครบหมดทุกมื้อแล้ว */}
+              {/* ไม่มีมื้อที่ยังเลือกได้ */}
               {availableMeals.length === 0 && (
                 <ThemedText style={{ color: "#FF3B30", fontWeight: "700", fontSize: 13, marginTop: 4 }}>
-                  ⚠️ บันทึกมื้ออาหารของวันนี้ครบถ้วนแล้วครับ
+                  ไม่มีมื้อที่ยังเลือกได้
                 </ThemedText>
               )}
             </View>
           </View>
 
+          {isSelectedMealLocked && (
+            <ThemedText style={{ color: "#777", fontWeight: "700", fontSize: 13, marginTop: 6 }}>
+              {selectedPlanMeal?.status === "skipped"
+                ? "มื้อนี้ถูกข้าม ดูรายการจากแผนได้อย่างเดียว"
+                : selectedPlanMeal?.status === "eaten"
+                  ? "มื้อนี้ทำเครื่องหมายว่ากินแล้ว ดูรายการจากแผนได้อย่างเดียว"
+                  : "มื้อนี้บันทึกแล้ว ดูรายการจากแผนได้อย่างเดียว"}
+            </ThemedText>
+          )}
+
           <View style={{ alignItems: "center", marginVertical: 14, borderTopWidth: 1, borderTopColor: "#eee", paddingTop: 12 }}>
             <ThemedText type="defaultSemiBold" style={styles.textBlack}>พลังงานที่ได้รับในตะกร้านี้</ThemedText>
             <ThemedText style={styles.calNumberText}>
-              {totalKcal} <ThemedText style={{ fontSize: 18, color: ORANGE, fontWeight: "900" }}>kcal</ThemedText>
+              ประมาณ {totalKcal} <ThemedText style={{ fontSize: 18, color: ORANGE, fontWeight: "900" }}>kcal</ThemedText>
             </ThemedText>
           </View>
 
@@ -435,13 +549,15 @@ return (
                 </ThemedText>
               </View>
               <View style={styles.foodNutrient}>
-                <ThemedText type="defaultSemiBold" style={styles.textBlackBold}>{item.nutrition.kcal} kcal</ThemedText>
-                <TouchableOpacity 
-                  onPress={() => handleRemoveItem(item.item_id)}
-                  style={{ marginTop: 10, padding: 4 }}
-                >
-                  <Ionicons name="trash-outline" size={22} color="#FF3B30" />
-                </TouchableOpacity>
+                <ThemedText type="defaultSemiBold" style={styles.textBlackBold}>ประมาณ {item.nutrition.kcal} kcal</ThemedText>
+                {!isSelectedMealLocked && (
+                  <TouchableOpacity
+                    onPress={() => handleRemoveItem(item.item_id)}
+                    style={{ marginTop: 10, padding: 4 }}
+                  >
+                    <Ionicons name="trash-outline" size={22} color="#FF3B30" />
+                  </TouchableOpacity>
+                )}
               </View>
             </View>
           ))}
@@ -450,18 +566,27 @@ return (
             <View style={{ paddingVertical: 35, alignItems: "center" }}>
               <Ionicons name="fast-food-outline" size={46} color="#000000" />
               <ThemedText type="defaultSemiBold" style={[styles.textBlackBold, { marginTop: 10 }]}>
-                เพิ่มอาหารลงตรงนี้ได้เลยครับ
+                {isSelectedMealLocked
+                  ? "มื้อนี้ไม่มีรายการอาหารในแผน"
+                  : "เพิ่มอาหารลงตรงนี้ได้เลย"}
               </ThemedText>
             </View>
           )}
 
           <TouchableOpacity 
-            style={[styles.submitButton, { backgroundColor: ORANGE, marginTop: 12 }]} 
+            style={[
+              styles.submitButton,
+              { backgroundColor: ORANGE, marginTop: 12 },
+              isSelectedMealLocked && styles.disabledButton,
+            ]}
             onPress={() => router.push("/(tabs)/scan")}
+            disabled={isSelectedMealLocked}
           >
             <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
               <Ionicons name="scan-outline" size={18} color="#ffffff" />
-              <ThemedText type="defaultSemiBold" style={styles.textWhite}>สแกนเพิ่มอาหาร</ThemedText>
+              <ThemedText type="defaultSemiBold" style={styles.textWhite}>
+                {isSelectedMealLocked ? "มื้อนี้ถูกล็อก" : "สแกนเพิ่มอาหาร"}
+              </ThemedText>
             </View>
           </TouchableOpacity>
         </View>
@@ -496,34 +621,54 @@ return (
           </View>
         </View>
 
-        {/* 🧪 ส่วนสำหรับผู้พัฒนา (Dev Tools) */}
-        <View style={styles.devContainer}>
-          <ThemedText type="defaultSemiBold" style={[styles.textBlackBold, { fontSize: 13, textAlign: "center", marginBottom: 8 }]}>
-            🛠️ Dev Tools (ปุ่มจำลองสำหรับทดสอบเพิ่มอาหาร)
-          </ThemedText>
-          <View style={{ flexDirection: "row", gap: 10, justifyContent: "center" }}>
-            <TouchableOpacity style={styles.devButton} onPress={() => handleAddMockItem(1)}>
-              <ThemedText style={styles.textWhiteSmall}>+ เสกกะเพรา</ThemedText>
-            </TouchableOpacity>
-            <TouchableOpacity style={styles.devButton} onPress={() => handleAddMockItem(2)}>
-              <ThemedText style={styles.textWhiteSmall}>+ เสกอกไก่</ThemedText>
-            </TouchableOpacity>
-          </View>
-        </View>
-
       </ScrollView>
 
       {/* ปุ่มบันทึกหลักด้านล่าง */}
       <View style={styles.footer}>
+        {submissionError ? (
+          <ThemedText
+            style={{
+              color: "#B42318",
+              textAlign: "center",
+              marginBottom: 8,
+              fontSize: 13,
+            }}
+          >
+            {submissionError}
+          </ThemedText>
+        ) : cartItems.length === 0 && !isSelectedMealLocked ? (
+          <ThemedText
+            style={{
+              color: "#777",
+              textAlign: "center",
+              marginBottom: 8,
+              fontSize: 13,
+            }}
+          >
+            เพิ่มอาหารก่อนจึงจะบันทึกได้
+          </ThemedText>
+        ) : null}
+
         <TouchableOpacity 
-          style={[styles.submitButton, cartItems.length === 0 && styles.disabledButton]} 
+          style={[
+            styles.submitButton,
+            (cartItems.length === 0 || isSelectedMealLocked) && styles.disabledButton,
+          ]}
           onPress={handleConfirmMeal} 
-          disabled={isSubmitting || cartItems.length === 0}
+          disabled={isSubmitting}
         >
           {isSubmitting ? (
             <ActivityIndicator color="#ffffff" />
           ) : (
-            <ThemedText type="defaultSemiBold" style={styles.textWhite}>บันทึกรายการอาหาร</ThemedText>
+            <ThemedText type="defaultSemiBold" style={styles.textWhite}>
+              {isSubmitting
+                ? "กำลังบันทึก..."
+                : isSelectedMealLocked
+                  ? "มื้อนี้ถูกล็อก"
+                  : cartItems.length === 0
+                    ? "เพิ่มอาหารก่อนบันทึก"
+                    : "บันทึกรายการอาหาร"}
+            </ThemedText>
           )}
         </TouchableOpacity>
       </View>

@@ -661,7 +661,7 @@ export default function Step2Screen() {
               <View style={[ st.progressFill, { width: targetKcal > 0 ? `${Math.min(100, (plannedKcal / targetKcal) * 100)}%` : "0%", backgroundColor: plannedKcal > targetKcal ? "#FF3B30" : ORANGE } ]} />
             </View>
             <Text style={{ marginTop: 6, fontSize: 14, color: plannedKcal > targetKcal ? "#FF3B30" : "#777", textAlign: "right", fontWeight: "600" }}>
-              ตามแผนอาหาร {Math.round(plannedKcal)} / {Math.round(targetKcal)} kcal
+              ตามแผนอาหารประมาณ {Math.round(plannedKcal)} / {Math.round(targetKcal)} kcal
             </Text>
           </View>
 
@@ -722,7 +722,7 @@ export default function Step2Screen() {
                           {getFoodName(food)}
                         </Text>
                         <Text style={{ fontSize: 14, color: ORANGE, fontWeight: "bold", marginTop: 4 }}>
-                          {getNutrition(food).kcal} kcal
+                          ประมาณ {getNutrition(food).kcal} kcal
                         </Text>
                       </View>
                     </TouchableOpacity>
@@ -750,7 +750,7 @@ export default function Step2Screen() {
                       <FoodImage food={addon} size={52} />
                       <View style={{ flex: 1, marginLeft: 10 }}>
                         <Text style={{ color: "#333", fontWeight: "700" }} numberOfLines={2}>{getFoodName(addon)}</Text>
-                        <Text style={{ color: ORANGE, fontWeight: "700", marginTop: 3 }}>{getNutrition(addon).kcal} kcal</Text>
+                        <Text style={{ color: ORANGE, fontWeight: "700", marginTop: 3 }}>ประมาณ {getNutrition(addon).kcal} kcal</Text>
                       </View>
                     </TouchableOpacity>
                     <TouchableOpacity
@@ -936,7 +936,7 @@ export default function Step2Screen() {
                   <FoodImage food={item} size={60} />
                   <View style={{ flex: 1 }}>
                     <Text style={{ fontSize: 16, fontWeight: "bold", color: "#333" }} numberOfLines={1}>{getFoodName(item)}</Text>
-                    <Text style={{ fontSize: 14, color: ORANGE, fontWeight: "bold", marginTop: 4 }}>{nutrition.kcal} kcal</Text>
+                    <Text style={{ fontSize: 14, color: ORANGE, fontWeight: "bold", marginTop: 4 }}>ประมาณ {nutrition.kcal} kcal</Text>
                   </View>
                   <Ionicons name="chevron-forward" size={20} color="#ccc" />
                 </TouchableOpacity>
@@ -979,7 +979,7 @@ export default function Step2Screen() {
                   <View style={{ marginTop: 16 }}>
                     <View style={{ backgroundColor: "#FFF8EA", borderRadius: 14, padding: 16, alignItems: "center" }}>
                       <Text style={{ fontSize: 15, color: "#777", fontWeight: "700" }}>พลังงานต่อหนึ่งหน่วยบริโภค (100 กรัม)</Text>
-                      <Text style={{ fontSize: 32, color: ORANGE, fontWeight: "900", marginTop: 4 }}>{Math.round(getNutrition(selectedFood).kcal)} kcal</Text>
+                      <Text style={{ fontSize: 32, color: ORANGE, fontWeight: "900", marginTop: 4 }}>ประมาณ {Math.round(getNutrition(selectedFood).kcal)} kcal</Text>
                       <Text style={{ color: "#777", marginTop: 2 }}>
                         {selectedFood.portion_reference?.unit_label ||
                           `${selectedFood.portion_reference?.total_weight_g || selectedFood.portion?.gram || 100} กรัม`}

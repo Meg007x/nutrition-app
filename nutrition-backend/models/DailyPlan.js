@@ -62,6 +62,7 @@ const SlotSchema = new mongoose.Schema(
     slot_name: { type: String, default: "" },
     meal_type: { type: String, default: "" },
     status: { type: String, default: "pending" },
+    awaiting_log: { type: Boolean, default: false },
     target_kcal: { type: Number, default: 0 },
     target_nutrition: {
       type: TargetNutritionSchema,

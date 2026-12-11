@@ -8,6 +8,7 @@ const { num } = require("../utils/nutritionCalculator");
 const { getWaterTargetRange } = require("../utils/waterTargets");
 const { calculateTargetCalories } = require("../utils/calorieTargets");
 const { calculateMacroTargets } = require("../utils/macroTargets");
+const { normalizeMealType } = require("../utils/mealTypes");
 
 const getDashboardData = async (req, res) => {
   const LP = "🔍 [DASHBOARD]";
@@ -43,6 +44,11 @@ const getDashboardData = async (req, res) => {
     const now = new Date();
     const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
     const currentUserId = user.user_id || user.username || userId;
+    const userIdCandidates = [...new Set(
+      [user.user_id, user.username, user.email, user._id, userId]
+        .filter(Boolean)
+        .map(String)
+    )];
     console.log(`${LP} today:`, todayStr, `| currentUserId:`, JSON.stringify(currentUserId));
 
     // ดึงข้อมูลน้ำดื่ม
@@ -93,8 +99,15 @@ const getDashboardData = async (req, res) => {
     let carbCurrent = 0;
     let fatCurrent = 0;
 
-    // วนลูปเพื่อรวมคะแนนสารอาหารจาก ScanSessions
+    const loggedScanSessionIds = new Set(
+      todayMealLogs.flatMap((mealLog) =>
+        (mealLog.scan_session_ids || []).map(String)
+      )
+    );
+
+    // Scan sessions attached to a saved meal are already counted in its MealLog.
     todayScans.forEach((item) => {
+      if (loggedScanSessionIds.has(String(item._id))) return;
       consumedKcal += Number(item?.nutrition?.kcal || 0);
       proteinCurrent += Number(item?.nutrition?.protein_g || 0);
       carbCurrent += Number(item?.nutrition?.carb_g || 0);
@@ -122,25 +135,58 @@ const getDashboardData = async (req, res) => {
 
     // รวมสารอาหารจาก DailyPlan slots ที่ status === "eaten"
     // v2: ใช้ calculated_nutrition ก่อน, fallback เป็น nutrition_per_portion
+    let todayPlans = [];
     try {
-      const todayPlans = await DailyPlan.find({ user_id: currentUserId, date: todayStr, plan_status: "active" }).lean();
+      todayPlans = await DailyPlan.find({
+        user_id: { $in: userIdCandidates },
+        date: todayStr,
+        plan_status: "active",
+      }).sort({ createdAt: 1 }).lean();
       console.log(`${LP} DailyPlans count:`, todayPlans.length);
       todayPlans.forEach((dp) => {
-        (dp.slots || []).forEach((slot) => {
+        (dp.slots || []).forEach((slot, slotIndex) => {
           if (slot.status !== "eaten") return;
-          // v2: calculated_nutrition (dynamic) → fallback nutrition_per_portion (static)
-          const n = slot.calculated_nutrition || slot.main_food?.nutrition_per_portion || {};
-          consumedKcal += num(n.kcal);
-          proteinCurrent += num(n.protein_g);
-          carbCurrent += num(n.carb_g);
-          fatCurrent += num(n.fat_g);
-          (slot.addons || []).forEach((addon) => {
-            const an = addon?.calculated_nutrition || addon?.nutrition_per_portion || {};
-            consumedKcal += num(an.kcal);
-            proteinCurrent += num(an.protein_g);
-            carbCurrent += num(an.carb_g);
-            fatCurrent += num(an.fat_g);
+
+          const normalizedSlotMeals = [
+            normalizeMealType(slot.slot_name),
+            normalizeMealType(slot.meal_type),
+          ].filter(Boolean);
+          const hasMealLog = todayMealLogs.some((mealLog) => {
+            const mealLogPlanId = String(mealLog.source_plan_id || "");
+            const samePlan = mealLogPlanId === String(dp.plan_id);
+            const hasSlotIndex =
+              mealLog.source_slot_index !== null &&
+              mealLog.source_slot_index !== undefined;
+            if (samePlan && hasSlotIndex) {
+              return Number(mealLog.source_slot_index) === slotIndex;
+            }
+            if (mealLogPlanId && !samePlan) return false;
+
+            // Legacy logs may not have stored the slot index (or plan id).
+            return normalizedSlotMeals.includes(
+              normalizeMealType(mealLog.meal_type)
+            );
           });
+          if (hasMealLog) return;
+
+          const addNutrition = (nutrition) => {
+            consumedKcal += num(nutrition?.kcal);
+            proteinCurrent += num(nutrition?.protein_g);
+            carbCurrent += num(nutrition?.carb_g);
+            fatCurrent += num(nutrition?.fat_g);
+          };
+
+          if (slot.calculated_nutrition) {
+            addNutrition(slot.calculated_nutrition);
+            return;
+          }
+
+          addNutrition(
+            slot.main_food?.nutrition_per_portion || slot.main_food || {}
+          );
+          (slot.addons || []).forEach((addon) =>
+            addNutrition(addon?.nutrition_per_portion || addon || {})
+          );
         });
       });
     } catch (e) {
@@ -170,7 +216,11 @@ const getDashboardData = async (req, res) => {
     }
     // Source 2: Fallback to DailyPlan daily_target (legacy)
     if (targetKcal === 0) {
-      const latestPlan = await DailyPlan.findOne({ user_id: currentUserId, date: todayStr, plan_status: "active" }).lean();
+      const latestPlan = await DailyPlan.findOne({
+        user_id: { $in: userIdCandidates },
+        date: todayStr,
+        plan_status: "active",
+      }).sort({ createdAt: -1 }).lean();
       if (latestPlan && latestPlan.daily_target) {
         targetKcal = num(latestPlan.daily_target.target_kcal);
         proteinTarget = num(latestPlan.daily_target.target_protein_g);
@@ -206,20 +256,72 @@ const getDashboardData = async (req, res) => {
     if (mealSchedules.length > 0) {
       const now = new Date();
       const currentHHMM = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+      const scheduledMeals = mealSchedules.map((meal, index) => ({ meal, index }));
 
       // หามื้อที่เวลายังไม่เกิน (time >= current time)
-      const upcomingMeals = mealSchedules
-        .filter((m) => m.time && m.time >= currentHHMM)
-        .sort((a, b) => (a.time || "").localeCompare(b.time || ""));
+      const upcomingMeals = scheduledMeals
+        .filter(({ meal }) => meal.time && meal.time >= currentHHMM)
+        .sort((a, b) => (a.meal.time || "").localeCompare(b.meal.time || ""));
 
-      const pick = upcomingMeals.length > 0 ? upcomingMeals[0] : mealSchedules[0];
+      const hasUpcomingToday = upcomingMeals.length > 0;
+      const selectedSchedule = hasUpcomingToday
+        ? upcomingMeals[0]
+        : [...scheduledMeals].sort((a, b) =>
+            (a.meal.time || "").localeCompare(b.meal.time || "")
+          )[0];
+      const pick = selectedSchedule.meal;
+      const normalizeMealName = (value) =>
+        String(value || "").trim().toLowerCase().replace(/[\s_-]+/g, "");
+      let plan = todayPlans.find((dailyPlan) => Array.isArray(dailyPlan.slots) && dailyPlan.slots.length) || todayPlans[0];
 
-      nextMeal = {
-        time: pick?.time || "-",
-        name: pick?.name || "-",
-        kcal: 0,
-        tag: upcomingMeals.length > 0 ? "มื้อถัดไป" : "มื้อแรกของวัน",
-      };
+      if (!hasUpcomingToday) {
+        const futurePlans = await DailyPlan.find({
+          user_id: { $in: userIdCandidates },
+          date: { $gt: todayStr },
+          plan_status: "active",
+        }).sort({ date: 1, createdAt: 1 }).lean();
+        plan = futurePlans.find(
+          (dailyPlan) => Array.isArray(dailyPlan.slots) && dailyPlan.slots.length > 0
+        ) || null;
+      }
+
+      const scheduleName = normalizeMealName(pick?.name);
+      const matchingSlot = plan?.slots?.find((slot) =>
+        normalizeMealName(slot.slot_name) === scheduleName ||
+        normalizeMealName(slot.meal_type) === scheduleName
+      );
+      const slot = matchingSlot || plan?.slots?.[selectedSchedule.index];
+      if (hasUpcomingToday || plan) {
+        const mainFood = slot?.main_food;
+        const mainKcal = num(
+          slot?.calculated_nutrition?.kcal ??
+          mainFood?.nutrition_per_portion?.kcal ??
+          mainFood?.kcal
+        );
+        const addonsKcal = (Array.isArray(slot?.addons) ? slot.addons : []).reduce(
+          (total, addon) => total + num(
+            addon?.calculated_nutrition?.kcal ??
+            addon?.nutrition_per_portion?.kcal ??
+            addon?.kcal
+          ),
+          0
+        );
+
+        nextMeal = {
+          time: pick?.time || "-",
+          name: pick?.name || "-",
+          foodName: mainFood?.name || mainFood?.food_name || mainFood?.menu_name || "",
+          imageUrl:
+            mainFood?.image_url ||
+            mainFood?.imageUrl ||
+            mainFood?.image ||
+            mainFood?.photo_url ||
+            mainFood?.thumbnail_url ||
+            "",
+          kcal: Math.round(mainKcal + addonsKcal),
+          tag: hasUpcomingToday ? "มื้อถัดไป" : "มื้อแรกของวันถัดไป",
+        };
+      }
     }
 
     // ส่งค่าที่คำนวณได้จริงทั้งหมดกลับไปที่หน้าบ้าน

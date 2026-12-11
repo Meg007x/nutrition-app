@@ -768,14 +768,6 @@ const handleSave = async () => {
     setSaving(true);
 
     try {
-      // 🟢 คำนวณสารอาหารสุทธิจากตัวแปรต้นทางตรงๆ เพื่อป้องกันสไตล์ขีดเส้นใต้สีแดง
-      const kcal = food ? Math.round((food.calories || 0) * portionMultiplier) : 0;
-      const protein = food ? Math.round((food.protein || 0) * portionMultiplier) : 0;
-      const carb = food ? Math.round((food.carb || 0) * portionMultiplier) : 0;
-      const fat = food ? Math.round((food.fat || 0) * portionMultiplier) : 0;
-      const fiber = food ? Math.round((food.fiber || 0) * portionMultiplier) : 0;
-      const sodium = food ? Math.round((food.sodium || 0) * portionMultiplier) : 0;
-
       // 2. แพ็กข้อมูลอาหารให้ตรงตามโครงสร้างของตะกร้า (Cart)
       const formattedFood = {
         item_id: `item_${Date.now()}`,
@@ -787,18 +779,18 @@ const handleSave = async () => {
         image_uri: imageUri || "", // ตัวแปรนี้ประกาศไว้บนสุดของไฟล์เพื่อน ใช้ได้ชัวร์ครับ!
         source: "scan",
         selected_portion: {
-          display_text: `${portionMultiplier} จาน (${customGram || 0} กรัม)`,
-          gram: Number(customGram) || 0,
-          unit: "จาน",
+          display_text: `${portionMultiplier} ${food?.portion?.unit || "จาน"} (${Math.round(selectedGram)} กรัม)`,
+          gram: selectedGram,
+          unit: food?.portion?.unit || "จาน",
           multiplier: portionMultiplier,
         },
         nutrition: {
-          kcal: kcal,
-          protein_g: protein,
-          carb_g: carb,
-          fat_g: fat,
-          fiber_g: fiber,
-          sodium_mg: sodium,
+          kcal: scaledNutrition.calories,
+          protein_g: scaledNutrition.protein,
+          carb_g: scaledNutrition.carb,
+          fat_g: scaledNutrition.fat,
+          fiber_g: scaledNutrition.fiber,
+          sodium_mg: scaledNutrition.sodium,
         },
         ingredients: food?.ingredients || [], // ดึงจากก้อนข้อมูลอาหารโดยตรง
       };
@@ -953,12 +945,12 @@ const handleSave = async () => {
                     <Text style={styles.cardTitle}>แคลอรี่</Text>
                   </View>
                   <Text style={styles.mainValue}>
-                    {scaledNutrition.calories} / {DAILY_TARGET.calories.toLocaleString()} kcal
+                    ประมาณ {scaledNutrition.calories} / {DAILY_TARGET.calories.toLocaleString()} kcal
                   </Text>
                 </View>
 
                 <Text style={styles.helperText}>
-                  รวมวันนี้หลังบันทึก: {dailyTotal.calories} kcal
+                  รวมวันนี้หลังบันทึก: ประมาณ {dailyTotal.calories} kcal
                 </Text>
 
                 <View style={{ height: 20 }} />

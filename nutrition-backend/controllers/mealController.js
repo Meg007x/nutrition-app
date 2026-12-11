@@ -1,8 +1,13 @@
 ﻿﻿const DailyPlan = require("../models/DailyPlan");
 const MasterFood = require("../models/MasterFood");
+const MealLog = require("../models/MealLog");
 const User = require("../models/User");
 const { buildDailySummary, num } = require("../utils/nutritionCalculator");
 const { calculateMacroTargets } = require("../utils/macroTargets");
+const {
+  isLockedMealStatus,
+  normalizeMealType,
+} = require("../utils/mealTypes");
 
 // ======================================================
 // Shared: Calculate Daily Nutrition Target from User
@@ -68,6 +73,119 @@ function addDays(dateString, days) {
   return formatDate(date);
 }
 
+function slotMatchesLoggedMeal(slot, mealType) {
+  const normalizedMealType = normalizeMealType(mealType);
+  return Boolean(normalizedMealType) && [
+    slot?.slot_name,
+    slot?.meal_type,
+  ].some((slotType) => normalizeMealType(slotType) === normalizedMealType);
+}
+
+function isSlotLocked(slot, loggedMealTypes = []) {
+  return (
+    isLockedMealStatus(slot?.status) ||
+    Boolean(slot?.is_logged) ||
+    loggedMealTypes.some((mealType) => slotMatchesLoggedMeal(slot, mealType))
+  );
+}
+
+async function isPersistedPlanSlotLocked(plan, slot) {
+  if (isSlotLocked(slot)) return true;
+  const loggedMeals = await MealLog.find({
+    user_id: String(plan.user_id),
+    date: String(plan.date),
+  }).select("meal_type").lean();
+  return isSlotLocked(
+    slot,
+    loggedMeals.map((meal) => meal.meal_type)
+  );
+}
+
+async function addLoggedStatusToPlans(plans) {
+  if (!plans.length) return plans;
+
+  const userIds = [...new Set(plans.map((plan) => String(plan.user_id)))];
+  const dates = [...new Set(plans.map((plan) => String(plan.date)))];
+  const logs = await MealLog.find({
+    user_id: { $in: userIds },
+    date: { $in: dates },
+  }).select("user_id date meal_type").lean();
+  const loggedByPlanDay = new Map();
+
+  logs.forEach((log) => {
+    const key = `${log.user_id}|${log.date}`;
+    if (!loggedByPlanDay.has(key)) loggedByPlanDay.set(key, []);
+    loggedByPlanDay.get(key).push(log.meal_type);
+  });
+
+  const plansWithLoggedStatus = plans.map((plan) => {
+    const loggedMealTypes =
+      loggedByPlanDay.get(`${plan.user_id}|${plan.date}`) || [];
+    return {
+      ...plan,
+      slots: (plan.slots || []).map((slot) => ({
+        ...slot,
+        is_logged: loggedMealTypes.some((mealType) =>
+          slotMatchesLoggedMeal(slot, mealType)
+        ),
+      })),
+    };
+  });
+  return hydrateAddonImages(plansWithLoggedStatus);
+}
+
+function getFoodImageSource(food) {
+  const image =
+    food?.image ||
+    food?.image_url ||
+    food?.imageUrl ||
+    food?.photo ||
+    food?.photo_url ||
+    food?.thumbnail_url ||
+    food?.thumbnail ||
+    food?.images?.[0] ||
+    "";
+  return typeof image === "string" ? image : "";
+}
+
+async function hydrateAddonImages(plans) {
+  const foodIds = [
+    ...new Set(
+      plans.flatMap((plan) =>
+        (plan.slots || []).flatMap((slot) =>
+          (slot.addons || [])
+            .map((food) => String(food.food_id || food._id || ""))
+            .filter(Boolean)
+        )
+      )
+    ),
+  ];
+  if (!foodIds.length) return plans;
+
+  const masterFoods = await MasterFood.find({
+    _id: { $in: foodIds },
+  }).lean();
+  const imagesByFoodId = new Map(
+    masterFoods
+      .map((food) => [String(food._id), getFoodImageSource(food)])
+      .filter(([, image]) => Boolean(image))
+  );
+
+  return plans.map((plan) => ({
+    ...plan,
+    slots: (plan.slots || []).map((slot) => ({
+      ...slot,
+      addons: (slot.addons || []).map((addon) => {
+        const masterImage = imagesByFoodId.get(
+          String(addon.food_id || addon._id || "")
+        );
+        const image = masterImage || getFoodImageSource(addon);
+        return image ? { ...addon, image_url: image } : addon;
+      }),
+    })),
+  }));
+}
+
 function isValidDate(dateString) {
   if (typeof dateString !== "string") return false;
   if (!/^\d{4}-\d{2}-\d{2}$/.test(dateString)) return false;
@@ -129,7 +247,7 @@ function addNutrition(current, nutrition) {
 function mapFood(food) {
   if (!food) return null;
   const nutrition = getNutrition(food);
-  const image = food.image || food.image_url || food.photo_url || food.images?.[0] || "";
+  const image = getFoodImageSource(food);
   return {
     food_id: food._id || food.food_id || null,
     name: food.name || "",
@@ -588,7 +706,13 @@ async function getPlansByPlanId(req, res) {
     const plans = await DailyPlan.find({ plan_id }).sort({ date: 1 }).lean();
     if (!plans.length) return res.status(404).json({ success: false, message: "ไม่พบแผนอาหาร", plan_id });
 
-    return res.json({ success: true, plan_id, total_days: plans.length, plans });
+    const plansWithAddonImages = await addLoggedStatusToPlans(plans);
+    return res.json({
+      success: true,
+      plan_id,
+      total_days: plans.length,
+      plans: plansWithAddonImages,
+    });
   } catch (error) {
     return res.status(500).json({ success: false, message: "ไม่สามารถโหลดแผนอาหารได้", error: error.message });
   }
@@ -609,7 +733,14 @@ async function getPlansByUserId(req, res) {
       return res.status(200).json({ success: true, hasPlan: false, plan: null, plans: [] });
     }
 
-    return res.json({ success: true, hasPlan: true, plan_id: plans[0].plan_id, total_days: plans.length, plans });
+    const plansWithAddonImages = await addLoggedStatusToPlans(plans);
+    return res.json({
+      success: true,
+      hasPlan: true,
+      plan_id: plans[0].plan_id,
+      total_days: plans.length,
+      plans: plansWithAddonImages,
+    });
   } catch (error) {
     return res.status(500).json({ success: false, message: "ไม่สามารถโหลดแผนอาหารได้", error: error.message });
   }
@@ -630,9 +761,9 @@ async function deletePlanByPlanId(req, res) {
       return res.status(400).json({ success: false, message: "กรุณาระบุ plan_id" });
     }
 
-    // Check if documents exist before deleting
-    const existingCount = await DailyPlan.countDocuments({ plan_id });
-    console.log("🗑️ [BACKEND DELETE] existing documents with plan_id:", existingCount);
+    const existingPlans = await DailyPlan.find({ plan_id }).lean();
+
+    console.log("🗑️ [BACKEND DELETE] existing documents with plan_id:", existingPlans.length);
 
     const result = await DailyPlan.deleteMany({ plan_id });
     console.log("🗑️ [BACKEND DELETE] deletedCount:", result.deletedCount);
@@ -691,7 +822,16 @@ async function replaceMealInPlan(req, res) {
     if (status && !food_id) {
       dailyPlan.slots[idx].status = status;
       await dailyPlan.save();
-      return res.json({ success: true, message: "อัปเดตสถานะสำเร็จ", updated_plan: dailyPlan });
+      const [updatedPlan] = await addLoggedStatusToPlans([dailyPlan.toObject()]);
+      return res.json({ success: true, message: "อัปเดตสถานะสำเร็จ", updated_plan: updatedPlan });
+    }
+
+    const slot = dailyPlan.slots[idx];
+    if (await isPersistedPlanSlotLocked(dailyPlan, slot)) {
+      return res.status(409).json({
+        success: false,
+        message: "มื้อนี้ถูกล็อก ไม่สามารถเปลี่ยนอาหารได้",
+      });
     }
 
     // ==================================================
@@ -703,7 +843,6 @@ async function replaceMealInPlan(req, res) {
     const newFood = await MasterFood.findById(food_id).lean();
     if (!newFood) return res.status(404).json({ success: false, message: "ไม่พบอาหารที่ต้องการแทนที่" });
 
-    const slot = dailyPlan.slots[idx];
     const nutrition = await getNutritionAsync(newFood);
     if (nutrition.kcal <= 0) {
       return res.status(400).json({
@@ -727,7 +866,10 @@ async function replaceMealInPlan(req, res) {
     };
 
     await dailyPlan.save();
-    return res.json({ success: true, message: "แทนที่มื้ออาหารสำเร็จ", updated_plan: dailyPlan });
+    const [updatedPlan] = await addLoggedStatusToPlans([
+      dailyPlan.toObject(),
+    ]);
+    return res.json({ success: true, message: "แทนที่มื้ออาหารสำเร็จ", updated_plan: updatedPlan });
   } catch (error) {
     return res.status(500).json({ success: false, message: "ไม่สามารถแทนที่มื้ออาหารได้", error: error.message });
   }
@@ -753,6 +895,12 @@ async function addMealAddon(req, res) {
     if (!newFood) return res.status(404).json({ success: false, message: "ไม่พบเมนูที่ต้องการเพิ่ม" });
 
     const slot = dailyPlan.slots[idx];
+    if (await isPersistedPlanSlotLocked(dailyPlan, slot)) {
+      return res.status(409).json({
+        success: false,
+        message: "มื้อนี้ถูกล็อก ไม่สามารถเพิ่มอาหารได้",
+      });
+    }
     const foodId = String(newFood._id);
     const currentIds = [slot.main_food?.food_id, ...(slot.addons || []).map((food) => food.food_id)]
       .filter(Boolean).map(String);
@@ -782,7 +930,10 @@ async function addMealAddon(req, res) {
       nutrition_per_portion: nutrition,
     }));
     await dailyPlan.save();
-    return res.json({ success: true, message: "เพิ่มเมนูในมื้อสำเร็จ", updated_plan: dailyPlan });
+    const [updatedPlan] = await addLoggedStatusToPlans([
+      dailyPlan.toObject(),
+    ]);
+    return res.json({ success: true, message: "เพิ่มเมนูในมื้อสำเร็จ", updated_plan: updatedPlan });
   } catch (error) {
     console.error("Add Meal Addon Error:", error);
     return res.status(500).json({ success: false, message: "ไม่สามารถเพิ่มเมนูในมื้อได้", error: error.message });
@@ -806,12 +957,21 @@ async function deleteMealAddon(req, res) {
     }
 
     const slot = dailyPlan.slots[idx];
+    if (await isPersistedPlanSlotLocked(dailyPlan, slot)) {
+      return res.status(409).json({
+        success: false,
+        message: "มื้อนี้ถูกล็อก ไม่สามารถลบอาหารได้",
+      });
+    }
     const addonIndex = (slot.addons || []).findIndex((food) => String(food.food_id) === String(food_id));
     if (addonIndex < 0) return res.status(404).json({ success: false, message: "ไม่พบเมนูเสริมในมื้อนี้" });
 
     slot.addons.splice(addonIndex, 1);
     await dailyPlan.save();
-    return res.json({ success: true, message: "ลบเมนูเสริมแล้ว", updated_plan: dailyPlan });
+    const [updatedPlan] = await addLoggedStatusToPlans([
+      dailyPlan.toObject(),
+    ]);
+    return res.json({ success: true, message: "ลบเมนูเสริมแล้ว", updated_plan: updatedPlan });
   } catch (error) {
     console.error("Delete Meal Addon Error:", error);
     return res.status(500).json({ success: false, message: "ไม่สามารถลบเมนูเสริมได้", error: error.message });
@@ -838,10 +998,20 @@ async function deleteMealFromPlan(req, res) {
       return res.status(400).json({ success: false, message: `mealId ต้องอยู่ระหว่าง 0-${dailyPlan.slots.length - 1}` });
     }
 
+    if (await isPersistedPlanSlotLocked(dailyPlan, dailyPlan.slots[idx])) {
+      return res.status(409).json({
+        success: false,
+        message: "มื้อนี้ถูกล็อก ไม่สามารถลบอาหารได้",
+      });
+    }
+
     dailyPlan.slots[idx] = { ...dailyPlan.slots[idx].toObject(), main_food: null, addons: [], current_main_food_id: null, status: "cleared" };
     await dailyPlan.save();
 
-    return res.json({ success: true, message: "ลบมื้ออาหารสำเร็จ", updated_plan: dailyPlan });
+    const [updatedPlan] = await addLoggedStatusToPlans([
+      dailyPlan.toObject(),
+    ]);
+    return res.json({ success: true, message: "ลบมื้ออาหารสำเร็จ", updated_plan: updatedPlan });
   } catch (error) {
     return res.status(500).json({ success: false, message: "ไม่สามารถลบมื้ออาหารได้", error: error.message });
   }
@@ -1232,6 +1402,10 @@ async function deletePlanDay(req, res) {
       return res.status(400).json({ success: false, message: "กรุณาระบุ date" });
     }
 
+    const plan = await DailyPlan.findOne({ plan_id, date }).lean();
+    if (!plan) {
+      return res.status(404).json({ success: false, message: "ไม่พบข้อมูลแผนอาหารสำหรับวันที่ระบุ", plan_id, date });
+    }
     const result = await DailyPlan.deleteMany({ plan_id, date });
 
     if (result.deletedCount === 0) {

@@ -12,7 +12,7 @@ import { Ionicons, MaterialCommunityIcons } from "@expo/vector-icons";
 
 const { height } = Dimensions.get("window");
 
-const ORANGE = "#F28A1A";
+const ORANGE = "#F5A400";
 const BG = "#F4F4F4";
 const WHITE = "#FFFFFF";
 const BLACK = "#111111";

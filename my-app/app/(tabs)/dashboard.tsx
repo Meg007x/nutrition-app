@@ -7,6 +7,7 @@ import {
   ScrollView,
   Pressable,
   Modal,
+  Image,
 } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -32,6 +33,8 @@ type BackendDashboardDTO = {
   nextMeal?: {
     time?: string;
     name?: string;
+    foodName?: string;
+    imageUrl?: string;
     kcal?: number;
     tag?: string;
   } | null;
@@ -204,6 +207,8 @@ export default function DashboardScreen() {
     return {
       time: meal.time ?? "-",
       name: meal.name ?? "-",
+      foodName: meal.foodName ?? "",
+      imageUrl: meal.imageUrl ?? "",
       kcal: meal.kcal ?? 0,
       tag: meal.tag ?? "",
     };
@@ -436,7 +441,11 @@ export default function DashboardScreen() {
           </View>
         )}
 
-        <Pressable style={styles.waterRow}>
+        <Pressable
+          style={styles.waterRow}
+          onPress={() => router.push("/water-log")}
+          accessibilityRole="button"
+        >
           <View style={styles.waterLeft}>
             <View style={styles.waterIcon}>
               <Ionicons name="water" size={18} color="#2a6ef7" />
@@ -461,12 +470,31 @@ export default function DashboardScreen() {
         </View>
 
         <View style={styles.mealCard}>
-          <Text style={styles.mealTime}>{nextMeal?.time ?? "-"}</Text>
-          <Text style={styles.mealName}>{nextMeal?.name ?? "-"}</Text>
-          <Text style={styles.mealSub}>
-            {nextMeal?.kcal ?? 0} kcal
-            {nextMeal?.tag ? ` • ${nextMeal.tag}` : ""}
-          </Text>
+          {nextMeal?.imageUrl ? (
+            <Image
+              source={{ uri: nextMeal.imageUrl }}
+              style={styles.mealImage}
+              resizeMode="cover"
+              accessibilityLabel={nextMeal.foodName || "ภาพเมนูอาหาร"}
+            />
+          ) : (
+            <View style={[styles.mealImage, styles.mealImagePlaceholder]}>
+              <Ionicons name="restaurant-outline" size={30} color="#999" />
+            </View>
+          )}
+          <View style={styles.mealInfo}>
+            <Text style={styles.mealTime}>
+              {nextMeal?.time ?? "-"}
+              {nextMeal?.name && nextMeal.name !== "-" ? ` • ${nextMeal.name}` : ""}
+              {nextMeal?.tag ? ` • ${nextMeal.tag}` : ""}
+            </Text>
+            <Text style={styles.mealName}>
+              {nextMeal?.foodName || "ยังไม่มีเมนูอาหารในแผน"}
+            </Text>
+            <Text style={styles.mealSub}>
+              {nextMeal?.foodName ? `${(nextMeal.kcal ?? 0).toLocaleString()} kcal` : "เลือกเมนูจากแผนอาหารได้"}
+            </Text>
+          </View>
         </View>
       </ScrollView>
     </SafeAreaView>
@@ -828,6 +856,22 @@ const styles = StyleSheet.create({
     padding: 14,
     borderWidth: 1,
     borderColor: "#eee",
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+  },
+  mealImage: {
+    width: 82,
+    height: 82,
+    borderRadius: 12,
+    backgroundColor: "#f0f0f0",
+  },
+  mealImagePlaceholder: {
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  mealInfo: {
+    flex: 1,
   },
   mealTime: {
     color: "#2e7d32",

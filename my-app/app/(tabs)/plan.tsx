@@ -55,8 +55,12 @@ import {
   type SearchResult,
 } from "../../services/mealPlanService";
 
-const ORANGE = "#DF9226";
+const ORANGE = "#F5A400";
 type FoodCategoryOption = { field: "category" | "category_type"; value: string; label: string };
+const isMealSlotLocked = (slot: { status?: string; is_logged?: boolean } | null | undefined) =>
+  slot?.status === "skipped" ||
+  slot?.status === "eaten" ||
+  Boolean(slot?.is_logged);
 
 /* =========================================================
    DATE HELPERS
@@ -149,7 +153,9 @@ function getFoodImage(food: any): string | null {
     food.imageUrl ||
     food.photo ||
     food.photo_url ||
+    food.thumbnail_url ||
     food.thumbnail ||
+    food.images?.[0] ||
     null;
 
   if (
@@ -165,29 +171,32 @@ function getFoodImage(food: any): string | null {
     return null;
   }
 
-  if (
-    value.startsWith("http://") ||
-    value.startsWith("https://")
-  ) {
+  if (/^https?:\/\//i.test(value)) {
     return value;
   }
 
-  let filename = value;
+  if (value.startsWith("//")) {
+    return `https:${value}`;
+  }
 
-  filename = filename.replace(/\\/g, "/");
+  const path = value.replace(/\\/g, "/");
+  if (/^(data|file|content):/i.test(path)) {
+    return path;
+  }
 
-  filename = filename
-    .replace(/^\/+/, "")
-    .replace(/^uploads\/master\//i, "")
-    .replace(/^master\//i, "");
+  if (/^\/?uploads\//i.test(path)) {
+    return `${BASE_URL}/${encodeURI(path.replace(/^\/+/, ""))}`;
+  }
 
-  filename =
-    filename.split("/").pop() ||
-    filename;
+  if (path.startsWith("/")) {
+    return `${BASE_URL}${encodeURI(path)}`;
+  }
 
-  return `${BASE_URL}/uploads/master/${encodeURIComponent(
-    filename
-  )}`;
+  if (path.includes("/")) {
+    return `${BASE_URL}/uploads/${encodeURI(path)}`;
+  }
+
+  return `${BASE_URL}/uploads/master/${encodeURIComponent(path)}`;
 }
 
 function getFoodName(food: any): string {
@@ -352,6 +361,13 @@ export default function PlanScreen() {
   const [plans, setPlans] =
     useState<DailyPlan[]>([]);
 
+  function isPlanSlotLocked(planId: string, date: string, slotIndex: number) {
+    const plan = plans.find(
+      (item) => item.plan_id === planId && item.date === date
+    );
+    return isMealSlotLocked(plan?.slots[slotIndex]);
+  }
+
   const [loading, setLoading] =
     useState(true);
 
@@ -398,6 +414,10 @@ export default function PlanScreen() {
       name: string;
       mode: "replace" | "add";
     } | null>(null);
+  const isSelectedModalSlotLocked = Boolean(
+    selSlot &&
+      isPlanSlotLocked(selSlot.planId, selSlot.date, selSlot.idx)
+  );
 
   const [searchQ, setSearchQ] =
     useState("");
@@ -813,20 +833,15 @@ export default function PlanScreen() {
        *
        * ถ้า plan_id นี้ไม่เหลือแล้ว -> ล้าง
        */
-      const result = await deletePlanDay(
-        plan.plan_id,
-        plan.date
-      );
-
-      setPlans((current) => {
-        return current.filter(
-          (p) =>
-            !(
-              p.plan_id === plan.plan_id &&
-              p.date === plan.date
-            )
-        );
-      });
+      if (
+        !plans.some(
+          (item) =>
+            item.plan_id === planId &&
+            item.date !== date
+        )
+      ) {
+        await clearCurrentPlanIfNeeded(planId);
+      }
 
       Alert.alert(
         "สำเร็จ",
@@ -1175,11 +1190,18 @@ export default function PlanScreen() {
   ========================================================= */
 
   async function handleLogMeal(
+    planId: string,
     date: string,
+    slotIndex: number,
     mealType: string,
     slot: any
   ) {
     try {
+      if (slot.is_logged) {
+        Alert.alert("บันทึกแล้ว", "มื้อนี้มีรายการบันทึกอยู่แล้ว");
+        return;
+      }
+
       if (slot.status === "skipped") {
         setMealStatusError("มื้อนี้ถูกข้ามอยู่ กรุณากดยกเลิกข้ามก่อนจึงจะบันทึกแผนมื้ออาหารได้");
         return;
@@ -1217,7 +1239,14 @@ export default function PlanScreen() {
             text: "บันทึก",
             onPress: async () => {
               try {
-                await logPlannedMeal(userId, date, mealType, slot);
+                await logPlannedMeal(
+                  userId,
+                  date,
+                  mealType,
+                  slot,
+                  planId,
+                  slotIndex
+                );
                 await loadPlan();
                 Alert.alert("สำเร็จ", "บันทึกแผนมื้ออาหารเรียบร้อยแล้ว");
               } catch (err: any) {
@@ -1233,6 +1262,11 @@ export default function PlanScreen() {
   }
 
   async function handleDeleteAddon(planId: string, date: string, slotIndex: number, addon: any) {
+    if (isPlanSlotLocked(planId, date, slotIndex)) {
+      Alert.alert("มื้อนี้ถูกล็อก", "ไม่สามารถแก้ไขรายการอาหารของมื้อนี้ได้");
+      return;
+    }
+
     const foodId = String(addon?.food_id || addon?._id || "");
     if (!foodId) return;
     Alert.alert("ลบเมนูเสริม", `ต้องการลบ ${getFoodName(addon)} ออกจากมื้อนี้หรือไม่?`, [
@@ -1262,8 +1296,14 @@ export default function PlanScreen() {
     ]);
   }
 
-  function renderAddonFoods(planId: string, date: string, slotIndex: number, addons: any[] = []) {
+  function renderAddonFoods(
+    planId: string,
+    date: string,
+    slotIndex: number,
+    addons: any[] = []
+  ) {
     if (!addons.length) return null;
+    const locked = isPlanSlotLocked(planId, date, slotIndex);
     return (
       <View style={{ marginTop: 10, gap: 8 }}>
         <Text style={{ marginLeft: 30, fontSize: 12, color: "#888", fontWeight: "700" }}>เมนูเสริม</Text>
@@ -1273,12 +1313,14 @@ export default function PlanScreen() {
               <FoodImage food={addon} size={46} />
               <View style={{ flex: 1 }}>
                 <Text numberOfLines={2} style={{ color: "#333", fontWeight: "700" }}>{getFoodName(addon)}</Text>
-                <Text style={{ color: ORANGE, fontWeight: "700", marginTop: 3 }}>{getNutrition(addon).kcal} kcal</Text>
+                <Text style={{ color: ORANGE, fontWeight: "700", marginTop: 3 }}>ประมาณ {getNutrition(addon).kcal} kcal</Text>
               </View>
             </TouchableOpacity>
-            <TouchableOpacity onPress={() => handleDeleteAddon(planId, date, slotIndex, addon)} accessibilityLabel={`ลบ${getFoodName(addon)}ออกจากมื้อนี้`} style={{ padding: 6 }}>
-              <Ionicons name="trash-outline" size={19} color="#D64545" />
-            </TouchableOpacity>
+            {!locked && (
+              <TouchableOpacity onPress={() => handleDeleteAddon(planId, date, slotIndex, addon)} accessibilityLabel={`ลบ${getFoodName(addon)}ออกจากมื้อนี้`} style={{ padding: 6 }}>
+                <Ionicons name="trash-outline" size={19} color="#D64545" />
+              </TouchableOpacity>
+            )}
           </View>
         ))}
       </View>
@@ -1296,6 +1338,11 @@ export default function PlanScreen() {
     slotName: string,
     mode: "replace" | "add" = "replace"
   ) {
+    if (isPlanSlotLocked(planId, date, slotIndex)) {
+      Alert.alert("มื้อนี้ถูกล็อก", "ไม่สามารถแก้ไขรายการอาหารของมื้อนี้ได้");
+      return;
+    }
+
     setSelSlot({
       planId,
       date,
@@ -1513,6 +1560,10 @@ export default function PlanScreen() {
     if (!selSlot) {
       return;
     }
+    if (isPlanSlotLocked(selSlot.planId, selSlot.date, selSlot.idx)) {
+      Alert.alert("มื้อนี้ถูกล็อก", "ไม่สามารถแก้ไขรายการอาหารของมื้อนี้ได้");
+      return;
+    }
 
     try {
       await replaceMeal(
@@ -1561,6 +1612,10 @@ export default function PlanScreen() {
 
   async function handleFoodSelection(food: any) {
     if (!selSlot) return;
+    if (isPlanSlotLocked(selSlot.planId, selSlot.date, selSlot.idx)) {
+      Alert.alert("มื้อนี้ถูกล็อก", "ไม่สามารถแก้ไขรายการอาหารของมื้อนี้ได้");
+      return;
+    }
     if (selSlot.mode !== "add") {
       await doReplace(String(food?._id || food?.food_id || ""));
       return;
@@ -1610,6 +1665,11 @@ export default function PlanScreen() {
     date: string,
     slotIndex: number
   ) {
+    if (isPlanSlotLocked(planId, date, slotIndex)) {
+      Alert.alert("มื้อนี้ถูกล็อก", "ไม่สามารถแก้ไขรายการอาหารของมื้อนี้ได้");
+      return;
+    }
+
     const executeDelete =
       async () => {
         try {
@@ -1737,6 +1797,10 @@ export default function PlanScreen() {
 
   function doScanReplace() {
     if (!selSlot) {
+      return;
+    }
+    if (isPlanSlotLocked(selSlot.planId, selSlot.date, selSlot.idx)) {
+      Alert.alert("มื้อนี้ถูกล็อก", "ไม่สามารถสแกนหรือแก้ไขรายการอาหารของมื้อนี้ได้");
       return;
     }
 
@@ -2293,7 +2357,7 @@ export default function PlanScreen() {
             <View style={{ marginTop: 12, marginBottom: 16, padding: 12, borderRadius: 12, backgroundColor: eatenKcal > targetKcal && targetKcal > 0 ? "#FFF4EF" : "#FFF8E8" }}>
               <Text style={{ fontSize: 13, lineHeight: 19, color: "#684A27" }}>
                 {eatenKcal > targetKcal && targetKcal > 0
-                  ? `วันนี้เกินเป้าหมาย ${eatenKcal - targetKcal} kcal แล้ว ไม่ต้องอดหรือชดเชย มื้อถัดไปกินตามปกติและบันทึกตามที่กินจริงได้`
+                  ? `วันนี้เกินเป้าหมายประมาณ ${eatenKcal - targetKcal} kcal แล้ว ไม่ต้องอดหรือชดเชย มื้อถัดไปกินตามปกติและบันทึกตามที่กินจริงได้`
                   : remainingTodayMeals > 0
                     ? `วันนี้ยังเหลือ ${remainingTodayMeals} มื้อตามแผน เลือกอาหารตามแผนหรือเพิ่มเมนูในมื้อที่ต้องการได้`
                     : skippedTodayMeals > 0
@@ -2488,10 +2552,7 @@ export default function PlanScreen() {
                           "bold",
                       }}
                     >
-                      {
-                        getSlotNutrition(slot).kcal
-                      }{" "}
-                      kcal
+                      ประมาณ {getSlotNutrition(slot).kcal} kcal
                     </Text>
                   )}
 
@@ -2514,9 +2575,11 @@ export default function PlanScreen() {
                     }}
                   >
                     <TouchableOpacity
-                      style={
-                        st.actionBtn
-                      }
+                      style={[
+                        st.actionBtn,
+                        isMealSlotLocked(slot) && { opacity: 0.45 },
+                      ]}
+                      disabled={isMealSlotLocked(slot)}
                       onPress={() =>
                         openModal(
                           todayPlan.plan_id,
@@ -2548,7 +2611,11 @@ export default function PlanScreen() {
                     </TouchableOpacity>
 
                     <TouchableOpacity
-                      style={st.actionBtn}
+                      style={[
+                        st.actionBtn,
+                        isMealSlotLocked(slot) && { opacity: 0.45 },
+                      ]}
+                      disabled={isMealSlotLocked(slot)}
                       onPress={() => openModal(todayPlan.plan_id, todayPlan.date, idx, slot.slot_name, "add")}
                     >
                       <Ionicons name="add-outline" size={18} color={ORANGE} />
@@ -2567,7 +2634,11 @@ export default function PlanScreen() {
 
                     {hasF && (
                       <TouchableOpacity
-                        style={st.actionBtn}
+                        style={[
+                          st.actionBtn,
+                          isMealSlotLocked(slot) && { opacity: 0.45 },
+                        ]}
+                        disabled={isMealSlotLocked(slot)}
                         onPress={() =>
                           doDeleteMeal(
                             todayPlan.plan_id,
@@ -2596,7 +2667,7 @@ export default function PlanScreen() {
                       </TouchableOpacity>
                     )}
 
-                    {hasF && isE && (
+                    {hasF && isE && !slot.is_logged && (
                       <TouchableOpacity
                         style={{
                           flexDirection: "row",
@@ -2609,7 +2680,9 @@ export default function PlanScreen() {
                         }}
                         onPress={() =>
                           handleLogMeal(
+                            todayPlan.plan_id,
                             todayPlan.date,
+                            idx,
                             slot.slot_name,
                             slot
                           )
@@ -3014,10 +3087,7 @@ export default function PlanScreen() {
                               "bold",
                           }}
                         >
-                          {
-                            getSlotNutrition(slot).kcal
-                          }{" "}
-                          kcal
+                          ประมาณ {getSlotNutrition(slot).kcal} kcal
                         </Text>
                       )}
 
@@ -3040,9 +3110,11 @@ export default function PlanScreen() {
                         }}
                       >
                         <TouchableOpacity
-                          style={
-                            st.actionBtn
-                          }
+                          style={[
+                            st.actionBtn,
+                            isMealSlotLocked(slot) && { opacity: 0.45 },
+                          ]}
+                          disabled={isMealSlotLocked(slot)}
                           onPress={() =>
                             openModal(
                               selDay.plan_id,
@@ -3074,7 +3146,11 @@ export default function PlanScreen() {
                         </TouchableOpacity>
 
                         <TouchableOpacity
-                          style={st.actionBtn}
+                          style={[
+                            st.actionBtn,
+                            isMealSlotLocked(slot) && { opacity: 0.45 },
+                          ]}
+                          disabled={isMealSlotLocked(slot)}
                           onPress={() => openModal(selDay.plan_id, selDay.date, idx, slot.slot_name, "add")}
                         >
                           <Ionicons name="add-outline" size={18} color={ORANGE} />
@@ -3093,7 +3169,11 @@ export default function PlanScreen() {
 
                         {hasF && (
                           <TouchableOpacity
-                            style={st.actionBtn}
+                            style={[
+                              st.actionBtn,
+                              isMealSlotLocked(slot) && { opacity: 0.45 },
+                            ]}
+                            disabled={isMealSlotLocked(slot)}
                             onPress={() =>
                               doDeleteMeal(
                                 selDay.plan_id,
@@ -3107,7 +3187,7 @@ export default function PlanScreen() {
                           </TouchableOpacity>
                         )}
 
-                        {hasF && isE && (
+                        {hasF && isE && !slot.is_logged && (
                           <TouchableOpacity
                             style={{
                               flexDirection: "row",
@@ -3120,7 +3200,9 @@ export default function PlanScreen() {
                             }}
                             onPress={() =>
                               handleLogMeal(
+                                selDay.plan_id,
                                 selDay.date,
+                                idx,
                                 slot.slot_name,
                                 slot
                               )
@@ -3485,10 +3567,12 @@ export default function PlanScreen() {
                 borderRadius: 10,
                 backgroundColor:
                   "#FFF8E8",
+                opacity: isSelectedModalSlotLocked ? 0.45 : 1,
               }}
               onPress={
                 doScanReplace
               }
+              disabled={isSelectedModalSlotLocked}
             >
               <Ionicons
                 name="camera-outline"
@@ -3511,7 +3595,7 @@ export default function PlanScreen() {
               </Text>
             </TouchableOpacity>
 
-            <TouchableOpacity
+            {!isSelectedModalSlotLocked && <TouchableOpacity
               style={{
                 flex: 1,
                 flexDirection:
@@ -3555,7 +3639,7 @@ export default function PlanScreen() {
               >
                 ลบมื้อนี้
               </Text>
-            </TouchableOpacity>
+            </TouchableOpacity>}
           </View>
 
           {searching && (
@@ -3706,10 +3790,7 @@ export default function PlanScreen() {
                         marginTop: 4,
                       }}
                     >
-                      {
-                        nutrition.kcal
-                      }{" "}
-                      kcal
+                      ประมาณ {nutrition.kcal} kcal
                     </Text>
                   </View>
 
@@ -3818,7 +3899,7 @@ export default function PlanScreen() {
                   <View style={{ marginTop: 16 }}>
                     <View style={{ backgroundColor: "#FFF8EA", borderRadius: 14, padding: 16, alignItems: "center" }}>
                       <Text style={{ fontSize: 15, color: "#777", fontWeight: "700" }}>พลังงานต่อหนึ่งหน่วยบริโภค (100 กรัม)</Text>
-                      <Text style={{ fontSize: 32, color: ORANGE, fontWeight: "900", marginTop: 4 }}>{Math.round(getNutrition(selectedFood).kcal)} kcal</Text>
+                      <Text style={{ fontSize: 32, color: ORANGE, fontWeight: "900", marginTop: 4 }}>ประมาณ {Math.round(getNutrition(selectedFood).kcal)} kcal</Text>
                       <Text style={{ color: "#777", marginTop: 2 }}>
                         {selectedFood.portion_reference?.unit_label || `${selectedFood.portion_reference?.total_weight_g || selectedFood.portion?.gram || 100} กรัม`}
                       </Text>
