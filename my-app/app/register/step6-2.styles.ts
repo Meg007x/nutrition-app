@@ -1,7 +1,8 @@
-import { StyleSheet, Platform } from "react-native";
+import { StyleSheet } from "react-native";
 
 // 1. ใส่ export ให้ตัวแปรสี เพื่อส่งไปใช้ในไฟล์หลัก
 export const ORANGE = "#F5A400";
+export const DARK = "#C67A1A";
 export const BG = "#F3F3F3";
 export const IOS_GREEN = "#34C759";
 export const ROW_COLOR_1 = "#EBA032";
@@ -19,14 +20,25 @@ const styles = StyleSheet.create({
   
   headerBar: {
     backgroundColor: ORANGE,
-    paddingVertical: 14,
+    flexDirection: "row",
     alignItems: "center",
+    justifyContent: "space-between",
+    paddingVertical: 14,
+    paddingHorizontal: 16,
   },
-  
-  headerText: {
+
+  backIcon: {
+    padding: 4,
+  },
+
+  headerTitle: {
     color: "#fff",
     fontSize: 20,
     fontFamily: FONT_BOLD,
+  },
+
+  headerRight: {
+    width: 32,
   },
   
   scroll: {
@@ -239,6 +251,40 @@ const styles = StyleSheet.create({
     lineHeight: 20,
     fontFamily: FONT_BOLD,
   },
+
+  // Hierarchical ingredient picker styles, shared with the profile allergy editor.
+  searchBox: { height: 48, flexDirection: "row", alignItems: "center", backgroundColor: "#FFFFFF", borderWidth: 1, borderColor: "#DDDDDD", borderRadius: 12, paddingHorizontal: 14, marginBottom: 14 },
+  searchInput: { flex: 1, minWidth: 0, marginLeft: 8, paddingVertical: 8, fontFamily: FONT_REGULAR, fontSize: 14, color: "#333333" },
+  loadingContainer: { flex: 1, justifyContent: "center", alignItems: "center" },
+  emptyText: { textAlign: "center", fontSize: 15, color: "#999999", fontFamily: FONT_REGULAR, marginTop: 40 },
+  categoryCard: { backgroundColor: "#FFFFFF", borderRadius: 14, borderWidth: 1, borderColor: "#E8E8E8", marginBottom: 10, overflow: "hidden" },
+  categoryCardExpanded: { borderColor: ORANGE },
+  categoryHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingVertical: 14, paddingHorizontal: 16 },
+  categoryHeaderLeft: { flexDirection: "row", alignItems: "center", gap: 10, flex: 1 },
+  categoryEmoji: { fontSize: 22 },
+  categoryName: { fontSize: 15, fontFamily: FONT_BOLD, color: "#222222" },
+  categoryBadge: { backgroundColor: "#FFF8ED", borderRadius: 10, paddingHorizontal: 8, paddingVertical: 2, marginLeft: 6, borderWidth: 1, borderColor: "#F0E0C8" },
+  categoryBadgeText: { fontSize: 11, fontFamily: FONT_BOLD, color: ORANGE },
+  subCategoryArea: { backgroundColor: "#FFF8ED", paddingTop: 6, paddingBottom: 10, paddingHorizontal: 12 },
+  subCategoryCard: { backgroundColor: "#FFFFFF", borderRadius: 10, borderWidth: 1, borderColor: "#F0E0C8", marginBottom: 8, overflow: "hidden" },
+  subCategoryHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingVertical: 10, paddingHorizontal: 12 },
+  subCategoryName: { fontSize: 14, fontFamily: FONT_BOLD, color: DARK },
+  chipContainer: { flexDirection: "row", flexWrap: "wrap", gap: 8, paddingHorizontal: 10, paddingBottom: 10 },
+  chip: { paddingVertical: 8, paddingHorizontal: 14, borderRadius: 20, borderWidth: 1.5, backgroundColor: "#FFFFFF", borderColor: "#DCDCDC" },
+  chipSelected: { backgroundColor: ORANGE, borderColor: ORANGE },
+  chipUnselected: { backgroundColor: "#FFFFFF", borderColor: "#DCDCDC" },
+  chipText: { fontSize: 14, fontFamily: FONT_REGULAR, color: "#000000" },
+  chipTextSelected: { color: "#FFFFFF", fontFamily: FONT_BOLD },
+  chipTextUnselected: { color: "#000000" },
+  customInputRow: { flexDirection: "row", alignItems: "center", gap: 8, marginTop: 12, marginBottom: 16 },
+  customInput: { flex: 1, minWidth: 0, backgroundColor: "#FFFFFF", borderWidth: 1, borderColor: "#DDDDDD", borderRadius: 12, paddingHorizontal: 12, paddingVertical: 10, fontSize: 14, color: "#222222", fontFamily: FONT_REGULAR },
+  addBtnSmall: { backgroundColor: ORANGE, borderRadius: 12, paddingHorizontal: 14, paddingVertical: 10, justifyContent: "center", alignItems: "center" },
+  addBtnSmallText: { color: "#FFFFFF", fontSize: 14, fontFamily: FONT_BOLD },
+  summaryHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: 6 },
+  clearAllText: { fontSize: 13, color: "#A66B00", fontFamily: FONT_BOLD },
+  selectedItems: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
+  selectedItem: { flexDirection: "row", alignItems: "center", gap: 4, paddingVertical: 7, paddingHorizontal: 10, borderRadius: 20, borderWidth: 1.5, borderColor: ORANGE, backgroundColor: "#FFF1D6" },
+  selectedItemText: { fontSize: 13, color: "#6B5A3D", fontFamily: FONT_BOLD },
   
   spacer: {
     flex: 1,
@@ -250,27 +296,43 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     marginTop: 20,
   },
+
+  bottomBar: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    marginTop: 20,
+  },
   
   backButton: {
-    borderWidth: 1.5,
-    borderColor: "#222",
-    borderRadius: 14,
-    paddingVertical: 14,
-    paddingHorizontal: 28,
-    backgroundColor: "#FFF",
+    width: 120,
+    borderWidth: 1.8,
+    borderColor: "#333",
+    borderRadius: 15,
+    paddingVertical: 15,
+    backgroundColor: "#FFFFFF",
+    alignItems: "center",
+    justifyContent: "center",
   },
   
   backText: {
-    color: "#222",
+    color: "#111",
     fontSize: 16,
     fontFamily: FONT_BOLD,
   },
   
   saveButton: {
+    width: 120,
     backgroundColor: ORANGE,
-    borderRadius: 14,
-    paddingVertical: 14,
-    paddingHorizontal: 36,
+    borderRadius: 15,
+    paddingVertical: 15,
+    alignItems: "center",
+    justifyContent: "center",
+    shadowColor: ORANGE,
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.3,
+    shadowRadius: 6,
+    elevation: 4,
   },
   
   saveText: {

@@ -13,6 +13,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { Ionicons } from "@expo/vector-icons";
+import { BASE_URL } from "../../constants/config";
 
 const ORANGE = "#F28A1A";
 const BG = "#F4F4F4";
@@ -47,7 +48,7 @@ type ScanSessionItem = {
 };
 
 function getApiBase() {
-  return "http://172.16.8.225:3000";
+  return BASE_URL;
 }
 
 function getTodayString() {
@@ -239,7 +240,7 @@ export default function MealEntryScreen() {
           <Text style={styles.itemPortion}>{buildPortionText(item)}</Text>
         </View>
 
-        <Text style={styles.itemKcal}>{Number(item.nutrition?.kcal || 0)} kcal</Text>
+        <Text style={styles.itemKcal}>ประมาณ {Number(item.nutrition?.kcal || 0)} kcal</Text>
       </View>
     );
   };
@@ -256,7 +257,7 @@ export default function MealEntryScreen() {
       <View style={styles.summaryCard}>
         <Text style={styles.summaryMeal}>มื้อ{selectedMealType}</Text>
         <Text style={styles.summaryDate}>{selectedDate}</Text>
-        <Text style={styles.summaryKcal}>พลังงานรวม {totals.kcal} kcal</Text>
+        <Text style={styles.summaryKcal}>พลังงานรวมประมาณ {totals.kcal} kcal</Text>
       </View>
 
       <TouchableOpacity style={styles.addButton} onPress={handleAddFood}>

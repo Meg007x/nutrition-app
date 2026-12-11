@@ -1,291 +1,309 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useMemo } from "react";
 import {
   View,
   Text,
-  StyleSheet,
   TouchableOpacity,
-  Keyboard,
-  TouchableWithoutFeedback,
   ScrollView,
+  TextInput,
   Alert,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { router } from "expo-router";
+import { Ionicons } from "@expo/vector-icons";
 import { useRegister } from "../../context/register-context";
-import styles, { ORANGE, BG, IOS_GREEN, ROW_COLOR_1, ROW_COLOR_2 } from "./step6-1.styles";
+import styles, { ORANGE } from "./step6-1.styles";
+import AllergyClearConfirmModal from "./AllergyClearConfirmModal";
 
-
-const ALLERGIES = [
-  "แพ้ถั่ว",
-  "แพ้อาหารทะเล",
-  "แพ้นมวัว",
-  "แพ้กลูเตน",
-  "แพ้ไข่",
-  "แพ้แป้งสาลี",
+const ALLERGY_GROUPS = [
+  { id: "milk", name: "นมวัว" },
+  { id: "egg", name: "ไข่ไก่" },
+  { id: "sesame", name: "งา" },
+  { id: "soy", name: "ถั่วเหลือง" },
+  { id: "wheat", name: "ข้าวสาลี" },
+  { id: "peanut", name: "ถั่วลิสง" },
+  { id: "tree-nuts", name: "ถั่วเปลือกแข็ง" },
+  { id: "shellfish", name: "กุ้ง ปู และสัตว์น้ำเปลือกแข็ง" },
+  { id: "fish", name: "ปลา" },
 ];
 
-const NONE_OPTION = "ไม่มีอาการแพ้";
+function getSelectedAllergies(form: ReturnType<typeof useRegister>["form"]): string[] {
+  if (Array.isArray(form.allergies_v2) && form.allergies_v2.length > 0) {
+    return [...new Set(form.allergies_v2.map(item => String(item.label || item.code || "")).filter(Boolean))];
+  }
+
+  const legacy = form.allergies as Record<string, unknown> | string[] | null;
+  if (Array.isArray(legacy)) return [...new Set(legacy.filter(Boolean).map(String))];
+  if (!legacy || typeof legacy !== "object") return [];
+
+  return [...new Set(["veg", "condiment", "meat", "other"].flatMap(key =>
+    Array.isArray(legacy[key]) ? legacy[key].filter(Boolean).map(String) : []
+  ))];
+}
 
 export default function RegisterStep6Screen() {
   const { form, updateForm } = useRegister();
+  const selectedAllergies = useMemo(() => getSelectedAllergies(form), [form]);
+  const [customInput, setCustomInput] = React.useState("");
+  const [showClearConfirm, setShowClearConfirm] = React.useState(false);
+  const noAllergies = form.hasAllergies === false && selectedAllergies.length === 0;
+  const makeV2 = (names: string[]) => names.map(label => ({
+    type: "specific" as const,
+    code: label.toLowerCase().replace(/\s+/g, "_"),
+    label,
+    ingredient_id: Array.isArray(form.allergies_v2)
+      ? form.allergies_v2.find(item => item.label === label)?.ingredient_id || null
+      : null,
+  }));
 
-  // 1. สร้าง State แบบ Object เพื่อให้คุยกับหน้า 6-2 รู้เรื่อง
-  const [localAllergies, setLocalAllergies] = useState(() => {
-    const fa = form.allergies || {};
-    if (Array.isArray(fa)) {
-      return { veg: [], condiment: [], meat: [], other: fa };
-    }
-    return {
-      veg: fa.veg || [],
-      condiment: fa.condiment || [],
-      meat: fa.meat || [],
-      other: fa.other || [],
-    };
-  });
-
-  // 2. ดึงข้อมูลใหม่เสมอเมื่อ form.allergies ใน Context เปลี่ยน
-  useEffect(() => {
-    const fa = form.allergies || {};
-    if (Array.isArray(fa)) {
-      setLocalAllergies({ veg: [], condiment: [], meat: [], other: fa });
-    } else {
-      setLocalAllergies({
-        veg: fa.veg || [],
-        condiment: fa.condiment || [],
-        meat: fa.meat || [],
-        other: fa.other || [],
+  const updateSelection = (names: string[]) => {
+    const unique = [...new Set(names.filter(Boolean))];
+    const previous = form.allergies as Record<string, unknown> | string[] | null;
+    const allergies = { veg: [] as string[], condiment: [] as string[], meat: [] as string[], other: [] as string[] };
+    const retained = new Set<string>();
+    if (previous && !Array.isArray(previous)) {
+      (["veg", "condiment", "meat", "other"] as const).forEach(category => {
+        const values = Array.isArray(previous[category])
+          ? previous[category].filter((name): name is string => typeof name === "string" && unique.includes(name))
+          : [];
+        allergies[category].push(...values);
+        values.forEach(name => retained.add(name));
       });
     }
-  }, [form.allergies]);
-
-  // 3. แปลง Object ให้กลับมาเป็น Array ธรรมดา เพื่อให้ UI ของคุณเอาไปใช้งานได้เหมือนเดิมเป๊ะๆ
-  const selectedAllergies = useMemo(() => {
-    return [
-      ...(localAllergies.veg || []),
-      ...(localAllergies.condiment || []),
-      ...(localAllergies.meat || []),
-      ...(localAllergies.other || []),
-    ];
-  }, [localAllergies]);
-
-  const hasNoneSelected = selectedAllergies.includes(NONE_OPTION);
-  const selectedFoodOnly = selectedAllergies.filter((item) => item !== NONE_OPTION);
-
-  const toggleAllergy = (option: string) => {
-    if (hasNoneSelected) {
-      Alert.alert(
-        "เลือกไม่ได้",
-        "คุณเลือก 'ไม่มีอาการแพ้' อยู่ หากต้องการเลือกอาหารที่แพ้ กรุณายกเลิก 'ไม่มีอาการแพ้' ก่อน"
-      );
-      return;
-    }
-
-    setLocalAllergies((prev: any) => {
-      const prevOther = prev.other || [];
-      if (prevOther.includes(option)) {
-        return { ...prev, other: prevOther.filter((item: string) => item !== option) };
-      } else {
-        return { ...prev, other: [...prevOther, option] };
-      }
-    });
-  };
-
-  const toggleNone = () => {
-    if (hasNoneSelected) {
-      setLocalAllergies({ veg: [], condiment: [], meat: [], other: [] });
-      return;
-    }
-
-    if (selectedFoodOnly.length > 0) {
-      Alert.alert(
-        "ยืนยันการเลือก",
-        "หากเลือก 'ไม่มีอาการแพ้' ระบบจะล้างรายการอาหารที่แพ้ทั้งหมด",
-        [
-          { text: "ยกเลิก", style: "cancel" },
-          {
-            text: "ยืนยัน",
-            style: "destructive",
-            onPress: () =>
-              setLocalAllergies({ veg: [], condiment: [], meat: [], other: [NONE_OPTION] }),
-          },
-        ]
-      );
-      return;
-    }
-
-    setLocalAllergies({ veg: [], condiment: [], meat: [], other: [NONE_OPTION] });
-  };
-
-  const handleOpenMore = () => {
-    if (hasNoneSelected) {
-      Alert.alert(
-        "เลือกไม่ได้",
-        "คุณเลือก 'ไม่มีอาการแพ้' อยู่ จึงไม่สามารถเพิ่มรายการอาหารที่แพ้ได้"
-      );
-      return;
-    }
-
-    // ส่ง Object เข้า Context
+    unique.filter(name => !retained.has(name)).forEach(name => allergies.other.push(name));
     updateForm({
-      hasAllergies: true,
-      allergies: localAllergies,
+      // An empty selection means "not answered/cleared", not "no allergies".
+      hasAllergies: unique.length > 0 ? true : null,
+      allergies,
+      allergies_v2: makeV2(unique),
     });
+  };
 
+  const clearAllAllergies = () => {
+    updateForm({
+      hasAllergies: null,
+      allergies: { veg: [], condiment: [], meat: [], other: [] },
+      allergies_v2: [],
+    });
+  };
+
+  const openGroup = (groupId: string, groupName: string) => {
+    if (noAllergies) {
+      Alert.alert("เลือกไม่ได้", "ยกเลิกตัวเลือกไม่มีอาหารที่แพ้ก่อนเลือกวัตถุดิบ");
+      return;
+    }
+
+    router.push({
+      pathname: "/register/step6-2",
+      params: { groupId, groupName },
+    } as any);
+  };
+
+  const openAllIngredients = () => {
+    if (noAllergies) {
+      Alert.alert("เลือกไม่ได้", "ยกเลิกตัวเลือกไม่มีอาหารที่แพ้ก่อนเพิ่มวัตถุดิบ");
+      return;
+    }
     router.push("/register/step6-2" as any);
   };
 
-  const handleNext = () => {
-    if (selectedAllergies.length === 0) {
-      Alert.alert(
-        "ยังไม่ได้เลือกข้อมูล",
-        "กรุณาเลือกอาการแพ้อาหาร หรือเลือก 'ไม่มีอาการแพ้'"
-      );
+  const addCustomAllergy = () => {
+    const name = customInput.trim();
+    if (!name) return;
+    if (noAllergies) {
+      Alert.alert("เพิ่มรายการไม่ได้", "ยกเลิกตัวเลือกไม่มีอาหารที่แพ้ก่อนเพิ่มวัตถุดิบ");
       return;
     }
+    if (!selectedAllergies.includes(name)) updateSelection([...selectedAllergies, name]);
+    setCustomInput("");
+  };
 
-    // ส่ง Object เข้า Context
+  const toggleNoAllergies = () => {
+    if (noAllergies) {
+      updateForm({ hasAllergies: null });
+      return;
+    }
+    if (selectedAllergies.length > 0) {
+      Alert.alert("ยืนยันการเลือก", "การเลือกไม่มีอาหารที่แพ้จะล้างรายการที่เลือกทั้งหมด", [
+        { text: "ยกเลิก", style: "cancel" },
+        {
+          text: "ยืนยัน",
+          style: "destructive",
+          onPress: () => updateForm({
+            hasAllergies: false,
+            allergies: { veg: [], condiment: [], meat: [], other: [] },
+            allergies_v2: [],
+          }),
+        },
+      ]);
+      return;
+    }
+    updateForm({ hasAllergies: false, allergies: { veg: [], condiment: [], meat: [], other: [] }, allergies_v2: [] });
+  };
+
+  const continueRegistration = () => {
     updateForm({
-      hasAllergies: !hasNoneSelected,
-      allergies: localAllergies,
+      hasAllergies: selectedAllergies.length > 0 ? true : noAllergies ? false : null,
+      allergies_v2: noAllergies ? [] : makeV2(selectedAllergies),
     });
-
     router.push("/register/step7" as any);
   };
 
-  const removeSelectedItem = (itemToRemove: string) => {
-    // ลบออกจากทุกหมวดหมู่
-    setLocalAllergies((prev: any) => ({
-      veg: (prev.veg || []).filter((item: string) => item !== itemToRemove),
-      condiment: (prev.condiment || []).filter((item: string) => item !== itemToRemove),
-      meat: (prev.meat || []).filter((item: string) => item !== itemToRemove),
-      other: (prev.other || []).filter((item: string) => item !== itemToRemove),
-    }));
-  };
-
-  const isSelected = (option: string) => selectedAllergies.includes(option);
-
   return (
-    <TouchableWithoutFeedback onPress={Keyboard.dismiss}>
-      <SafeAreaView style={styles.container}>
-        <View style={styles.headerBar}>
-          <Text style={styles.headerText}>ลงทะเบียนผู้ใช้งาน</Text>
+    <SafeAreaView style={styles.container} edges={["top"]}>
+      <View style={styles.headerBar}>
+        <TouchableOpacity
+          onPress={() => router.replace("/register/step5" as any)}
+          style={styles.backIcon}
+          accessibilityRole="button"
+          accessibilityLabel="ย้อนกลับ"
+        >
+          <Ionicons name="arrow-back" size={24} color="#fff" />
+        </TouchableOpacity>
+        <Text style={styles.headerTitle}>ลงทะเบียนผู้ใช้งาน</Text>
+        <View style={styles.headerRight} />
+      </View>
+
+      <ScrollView
+        style={styles.content}
+        contentContainerStyle={{ paddingBottom: 24, flexGrow: 1 }}
+        keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}
+      >
+        <Text style={styles.sectionTitle}>6.อาหารที่คุณแพ้</Text>
+        <Text style={styles.sectionSubtitle}>
+          เลือกประเภทอาหารที่คุณแพ้เพื่อดูวัตถุดิบที่เกี่ยวข้อง
+        </Text>
+
+        <View style={styles.groupList}>
+          {ALLERGY_GROUPS.map(group => (
+            <TouchableOpacity
+              key={group.id}
+              style={styles.groupCard}
+              onPress={() => openGroup(group.id, group.name)}
+              activeOpacity={0.75}
+              accessibilityRole="button"
+              accessibilityLabel={`เลือกวัตถุดิบสำหรับ${group.name}`}
+            >
+              <View style={styles.groupInfo}>
+                <Text style={styles.groupName}>{group.name}</Text>
+                <Text style={styles.groupHint}>แตะเพื่อเลือกวัตถุดิบ</Text>
+              </View>
+              <View style={styles.groupRight}>
+                <Ionicons name="chevron-forward" size={17} color="#888" />
+              </View>
+            </TouchableOpacity>
+          ))}
         </View>
 
-        <ScrollView
-          style={styles.scroll}
-          contentContainerStyle={styles.scrollContent}
-          showsVerticalScrollIndicator={false}
+        <TouchableOpacity
+          style={[styles.noneBtn, noAllergies && styles.noneBtnActive]}
+          onPress={toggleNoAllergies}
+          activeOpacity={0.8}
+          accessibilityRole="checkbox"
+          accessibilityState={{ checked: noAllergies }}
         >
-          <Text style={styles.stepTitle}>6. อาการแพ้อาหาร</Text>
+          <Text style={[styles.noneBtnText, noAllergies && styles.noneBtnTextActive]}>ไม่มีอาหารที่แพ้</Text>
+        </TouchableOpacity>
 
-          <View style={styles.progressTrack}>
-            <View style={[styles.progressFill, { width: "75%" }]} />
-          </View>
+        <TouchableOpacity
+          style={styles.addOutlineBtn}
+          onPress={openAllIngredients}
+          activeOpacity={0.8}
+        >
+          <Text style={styles.addOutlineBtnText}>เพิ่มเติม</Text>
+        </TouchableOpacity>
 
-          <Text style={styles.subtitle}>
-            คุณมีอาการแพ้อาหารหรือโรคประจำตัวหรือไม่?
-          </Text>
-
-          <View style={styles.gridContainer}>
-            {ALLERGIES.map((item) => {
-              const active = isSelected(item);
-              const disabled = hasNoneSelected;
-
-              return (
-                <TouchableOpacity
-                  key={item}
-                  style={[
-                    styles.allergyBtn,
-                    active && styles.allergyBtnActive,
-                    disabled && !active && styles.disabledButton,
-                  ]}
-                  onPress={() => toggleAllergy(item)}
-                  activeOpacity={0.85}
-                >
-                  <Text
-                    style={[
-                      styles.allergyText,
-                      active && styles.allergyTextActive,
-                      disabled && !active && styles.disabledText,
-                    ]}
-                  >
-                    {item}
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
-          </View>
-
-          <TouchableOpacity
-            style={[styles.otherBtn, hasNoneSelected && styles.disabledOtherBtn]}
-            onPress={handleOpenMore}
-            activeOpacity={0.85}
-          >
-            <Text
-              style={[
-                styles.otherBtnText,
-                hasNoneSelected && styles.disabledText,
-              ]}
-            >
-              + อื่นๆ / รายการเพิ่มเติม
-            </Text>
+        <View style={styles.customInputRow}>
+          <TextInput
+            style={styles.customInput}
+            placeholder="เพิ่มวัตถุดิบเอง..."
+            placeholderTextColor="#999"
+            value={customInput}
+            onChangeText={setCustomInput}
+            onSubmitEditing={addCustomAllergy}
+            returnKeyType="done"
+          />
+          <TouchableOpacity style={styles.addBtnSmall} onPress={addCustomAllergy} activeOpacity={0.8}>
+            <Text style={styles.addBtnSmallText}>เพิ่ม</Text>
           </TouchableOpacity>
+        </View>
 
-          <TouchableOpacity
-            style={[
-              styles.noneBtn,
-              isSelected(NONE_OPTION) && styles.noneBtnActive,
-            ]}
-            onPress={toggleNone}
-            activeOpacity={0.85}
-          >
-            <Text
-              style={[
-                styles.noneBtnText,
-                isSelected(NONE_OPTION) && styles.noneBtnTextActive,
-              ]}
-            >
-              ไม่มีอาการแพ้
+        <View style={styles.summaryBox}>
+          <View style={styles.summaryHeader}>
+            <Text style={styles.summaryTitle}>
+              รายการที่เลือก ({selectedAllergies.length})
             </Text>
-          </TouchableOpacity>
-
-          <View style={styles.summaryBox}>
-            <Text style={styles.summaryTitle}>สรุปรายการที่เลือก</Text>
-
-            {selectedAllergies.length > 0 ? (
-              <View style={styles.summaryChipWrap}>
-                {selectedAllergies.map((item) => (
-                  <View key={item} style={styles.summaryChip}>
-                    <Text style={styles.summaryChipText}>{item}</Text>
-                    <TouchableOpacity
-                      onPress={() => removeSelectedItem(item)}
-                      activeOpacity={0.8}
-                    >
-                      <Text style={styles.summaryChipRemove}>✕</Text>
-                    </TouchableOpacity>
-                  </View>
-                ))}
-              </View>
-            ) : (
-              <Text style={styles.summaryText}>-</Text>
+            {selectedAllergies.length > 0 && (
+              <TouchableOpacity
+                onPress={() => setShowClearConfirm(true)}
+              >
+                <Text style={styles.summaryClearText}>
+                  ล้างทั้งหมด
+                </Text>
+              </TouchableOpacity>
             )}
           </View>
+          {noAllergies ? (
+            <View style={styles.summaryItems}>
+              <View
+                style={styles.summaryItem}
+                accessibilityRole="text"
+                accessibilityLabel="ไม่มีอาหารที่แพ้"
+              >
+                <Text style={styles.summaryItemText}>ไม่มีอาหารที่แพ้</Text>
+                <Ionicons name="checkmark-circle" size={14} color={ORANGE} />
+              </View>
+            </View>
+          ) : selectedAllergies.length > 0 ? (
+            <View style={styles.summaryItems}>
+              {selectedAllergies.map((name) => (
+                <TouchableOpacity
+                  key={name}
+                  style={styles.summaryItem}
+                  onPress={() =>
+                    updateSelection(
+                      selectedAllergies.filter((item) => item !== name)
+                    )
+                  }
+                  accessibilityRole="button"
+                  accessibilityLabel={`ลบ ${name}`}
+                >
+                  <Text style={styles.summaryItemText}>{name}</Text>
+                  <Ionicons name="close-circle" size={14} color="#888" />
+                </TouchableOpacity>
+              ))}
+            </View>
+          ) : (
+            <Text style={styles.summaryEmptyText}>
+              ยังไม่มีรายการที่เลือก
+            </Text>
+          )}
+        </View>
 
-          <View style={styles.buttonRow}>
-            <TouchableOpacity
-              style={styles.backButton}
-              onPress={() => router.replace("/register/step5" as any)}
-            >
-              <Text style={styles.backText}>ย้อนกลับ</Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity style={styles.nextButton} onPress={handleNext}>
-              <Text style={styles.nextText}>ถัดไป</Text>
-            </TouchableOpacity>
-          </View>
-        </ScrollView>
-      </SafeAreaView>
-    </TouchableWithoutFeedback>
+        <View style={styles.spacer} />
+        <View style={styles.bottomBar}>
+          <TouchableOpacity
+            style={styles.cancelBtn}
+            onPress={() => router.replace("/register/step5" as any)}
+          >
+            <Text style={styles.cancelBtnText}>ย้อนกลับ</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.confirmBtn}
+            onPress={continueRegistration}
+          >
+            <Text style={styles.confirmBtnText}>ถัดไป</Text>
+          </TouchableOpacity>
+        </View>
+      </ScrollView>
+      <AllergyClearConfirmModal
+        visible={showClearConfirm}
+        onCancel={() => setShowClearConfirm(false)}
+        onConfirm={() => {
+          clearAllAllergies();
+          setShowClearConfirm(false);
+        }}
+      />
+    </SafeAreaView>
   );
 }
-

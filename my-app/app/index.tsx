@@ -34,7 +34,7 @@ export default function WelcomeScreen() {
           </View>
 
           <View style={styles.kcalBadge}>
-            <ThemedText style={styles.kcalThemedText}>🔥 350 Kcal</ThemedText>
+            <ThemedText style={styles.kcalThemedText}>🔥 ประมาณ 350 Kcal</ThemedText>
           </View>
         </View>
       </View>
@@ -61,7 +61,7 @@ export default function WelcomeScreen() {
   );
 }
 
-const ORANGE = "#E8921D";
+const ORANGE = "#F5A400";
 const YELLOW = "#FFB300";
 
 const styles = StyleSheet.create({

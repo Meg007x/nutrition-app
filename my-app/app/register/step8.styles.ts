@@ -1,7 +1,9 @@
 import { StyleSheet, Platform } from "react-native";
 
 // 1. ตัวแปรสี
+
 export const ORANGE = "#F5A400";
+
 export const BG = "#F3F3F3";
 export const CARD_BG = "#FDF8EA";
 export const IOS_GREEN = "#34C759";
@@ -75,15 +77,15 @@ const styles = StyleSheet.create({
   },
 
   cuisineItemUnselected: {
-    backgroundColor: "#EBA032",
+    backgroundColor: "#FFF",
     borderWidth: 1.5,
-    borderColor: "#EBA032",
+    borderColor: "#333",
   },
 
   cuisineItemSelected: {
-    backgroundColor: "#FFF",
+    backgroundColor: ORANGE,
     borderWidth: 1.5,
-    borderColor: "#EBA032",
+    borderColor: ORANGE,
   },
 
   cuisineText: {
@@ -92,11 +94,11 @@ const styles = StyleSheet.create({
   },
 
   cuisineTextUnselected: {
-    color: "#FFF",
+    color: "#111",
   },
 
   cuisineTextSelected: {
-    color: "#222",
+    color: "#FFF",
   },
 
   spacer: {

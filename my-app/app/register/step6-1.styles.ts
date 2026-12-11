@@ -1,13 +1,7 @@
-import { StyleSheet, Platform } from "react-native";
+import { StyleSheet } from "react-native";
 
-// 1. ใส่ export ให้ตัวแปรสี เพื่อส่งไปใช้ในไฟล์หลัก
 export const ORANGE = "#F5A400";
 export const BG = "#F3F3F3";
-export const IOS_GREEN = "#34C759";
-export const ROW_COLOR_1 = "#EBA032";
-export const ROW_COLOR_2 = "#DF9226";
-
-// 2. ตัวแปรฟอนต์
 export const FONT_REGULAR = "NotoSansThai";
 export const FONT_BOLD = "NotoSansThaiBold";
 
@@ -16,232 +10,247 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: BG,
   },
-
   headerBar: {
+    height: 56,
     backgroundColor: ORANGE,
-    paddingVertical: 14,
+    flexDirection: "row",
     alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: 16,
   },
-
-  headerText: {
-    color: "#fff",
-    fontSize: 20,
+  headerTitle: {
+    color: "#FFF",
+    fontSize: 18,
     fontFamily: FONT_BOLD,
   },
-
-  scroll: {
+  backIcon: {
+    padding: 4,
+  },
+  headerRight: {
+    width: 32,
+  },
+  content: {
     flex: 1,
+    paddingHorizontal: 16,
+    paddingTop: 16,
   },
-
-  scrollContent: {
-    padding: 16,
-    paddingBottom: 30,
-  },
-
-  stepTitle: {
-    fontSize: 26,
+  sectionTitle: {
+    fontSize: 22,
     color: "#111",
     fontFamily: FONT_BOLD,
   },
-
-  progressTrack: {
-    marginTop: 12,
-    height: 6,
-    backgroundColor: "#D8D0C0",
-    borderRadius: 8,
-    overflow: "hidden",
-  },
-
-  progressFill: {
-    width: "75%",
-    height: "100%",
-    backgroundColor: ORANGE,
-  },
-
-  subtitle: {
-    marginTop: 18,
-    fontSize: 16,
+  sectionSubtitle: {
+    fontSize: 14,
     color: "#666",
-    marginBottom: 20,
-    lineHeight: 22,
     fontFamily: FONT_REGULAR,
+    marginTop: 4,
+    marginBottom: 16,
   },
 
-  gridContainer: {
+  // Group List
+  groupList: {
+    gap: 8,
+    marginBottom: 12,
+  },
+  groupCard: {
     flexDirection: "row",
-    flexWrap: "wrap",
+    alignItems: "center",
     justifyContent: "space-between",
-  },
-
-  allergyBtn: {
-    width: "48%",
-    backgroundColor: ORANGE,
-    borderWidth: 1.5,
-    borderColor: ORANGE,
-    borderRadius: 24,
-    paddingVertical: 12,
-    alignItems: "center",
-    marginBottom: 12,
-  },
-
-  allergyBtnActive: {
     backgroundColor: "#FFF",
-    borderColor: ORANGE,
+    borderRadius: 12,
+    paddingVertical: 12,
+    paddingHorizontal: 16,
+    borderWidth: 1,
+    borderColor: "#E5E5E5",
   },
-
-  allergyText: {
-    fontSize: 16,
-    color: "#FFF",
+  groupInfo: {
+    flex: 1,
+  },
+  groupName: {
+    fontSize: 15,
     fontFamily: FONT_BOLD,
-  },
-
-  allergyTextActive: {
-    color: ORANGE,
-  },
-
-  otherBtn: {
-    width: "100%",
-    backgroundColor: "#FFF",
-    borderWidth: 1.5,
-    borderColor: ORANGE,
-    borderRadius: 24,
-    paddingVertical: 12,
-    alignItems: "center",
-    marginBottom: 12,
-  },
-
-  otherBtnText: {
-    fontSize: 16,
     color: "#333",
-    fontFamily: FONT_BOLD,
+  },
+  groupHint: {
+    fontSize: 12,
+    fontFamily: FONT_REGULAR,
+    color: "#888",
+    marginTop: 2,
+  },
+  groupRight: {
+    marginLeft: 8,
   },
 
+  // Action Buttons (จัดให้เข้าชุดกัน)
   noneBtn: {
     width: "100%",
-    backgroundColor: ORANGE,
+    backgroundColor: "#FFF",
     borderWidth: 1.5,
     borderColor: ORANGE,
-    borderRadius: 24,
-    paddingVertical: 14,
+    borderRadius: 12,
+    paddingVertical: 12,
     alignItems: "center",
-    marginTop: 10,
+    marginBottom: 8,
   },
-
   noneBtnActive: {
-    backgroundColor: "#FFF",
-    borderColor: ORANGE,
+    backgroundColor: ORANGE,
+  },
+  noneBtnText: {
+    fontSize: 15,
+    color: ORANGE,
+    fontFamily: FONT_BOLD,
+  },
+  noneBtnTextActive: {
+    color: "#FFF",
   },
 
-  noneBtnText: {
-    fontSize: 18,
-    color: "#FFF",
+  addOutlineBtn: {
+    width: "100%",
+    paddingVertical: 12,
+    borderRadius: 12,
+    borderWidth: 1.5,
+    borderColor: ORANGE,
+    backgroundColor: "#FFF",
+    alignItems: "center",
+    marginBottom: 12,
+  },
+  addOutlineBtnText: {
+    fontSize: 15,
+    color: ORANGE,
     fontFamily: FONT_BOLD,
   },
 
-  noneBtnTextActive: {
-    color: ORANGE,
+  // Custom Input Row
+  customInputRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    marginBottom: 16,
+  },
+  customInput: {
+    flex: 1,
+    backgroundColor: "#FFF",
+    borderWidth: 1,
+    borderColor: "#DDD",
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    fontFamily: FONT_REGULAR,
+    fontSize: 14,
+    color: "#333",
+  },
+  addBtnSmall: {
+    backgroundColor: ORANGE,
+    borderRadius: 12,
+    paddingHorizontal: 18,
+    paddingVertical: 11,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  addBtnSmallText: {
+    fontFamily: FONT_BOLD,
+    fontSize: 14,
+    color: "#FFF",
   },
 
+  // Disabled State สรรสร้างสีเทาเมื่อเลือก "ไม่มีอาหารที่แพ้"
+  disabledBtn: {
+    backgroundColor: "#F0F0F0",
+    borderColor: "#DDD",
+  },
+  disabledText: {
+    color: "#AAA",
+  },
+
+  // Summary Box
   summaryBox: {
-    marginTop: 16,
+    marginTop: 4,
     backgroundColor: "#FFF8EC",
-    borderRadius: 14,
+    borderRadius: 12,
     borderWidth: 1,
     borderColor: "#F0D3A3",
     padding: 14,
+    marginBottom: 20,
   },
-
-  summaryTitle: {
-    fontSize: 15,
-    color: "#6B5A3D",
-    marginBottom: 8,
-    fontFamily: FONT_BOLD,
-  },
-
-  summaryText: {
-    fontSize: 14,
-    color: "#333",
-    lineHeight: 20,
-    fontFamily: FONT_BOLD,
-  },
-
-  summaryChipWrap: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    marginTop: 4,
-  },
-
-  summaryChip: {
+  summaryHeader: {
     flexDirection: "row",
     alignItems: "center",
-    backgroundColor: "#FFF4DD",
-    borderWidth: 1,
-    borderColor: "#F3D299",
-    borderRadius: 999,
-    paddingVertical: 8,
-    paddingHorizontal: 12,
-    marginRight: 8,
+    justifyContent: "space-between",
     marginBottom: 8,
   },
-
-  summaryChipText: {
-    color: "#8A5A00",
+  summaryTitle: {
     fontSize: 14,
+    color: "#6B5A3D",
     fontFamily: FONT_BOLD,
   },
-
-  summaryChipRemove: {
-    marginLeft: 8,
-    color: "#C96E00",
-    fontSize: 14,
+  summaryClearText: {
+    fontSize: 13,
+    color: "#A66B00",
     fontFamily: FONT_BOLD,
   },
-
-  buttonRow: {
+  summaryItems: {
     flexDirection: "row",
-    justifyContent: "space-between",
-    marginTop: 30,
+    flexWrap: "wrap",
+    gap: 8,
   },
-
-  backButton: {
-    borderWidth: 1.5,
-    borderColor: "#222",
-    borderRadius: 14,
-    paddingVertical: 14,
-    paddingHorizontal: 28,
+  summaryItem: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    paddingVertical: 6,
+    paddingHorizontal: 10,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: ORANGE,
     backgroundColor: "#FFF",
   },
-
-  backText: {
-    color: "#222",
+  summaryItemText: {
+    fontSize: 13,
+    color: "#333",
     fontFamily: FONT_BOLD,
   },
-
-  nextButton: {
-    backgroundColor: ORANGE,
-    borderRadius: 14,
-    paddingVertical: 14,
-    paddingHorizontal: 36,
-  },
-
-  nextText: {
-    color: "#fff",
-    fontFamily: FONT_BOLD,
-  },
-
-  disabledButton: {
-    backgroundColor: "#E5E5E5",
-    borderColor: "#D0D0D0",
-  },
-
-  disabledOtherBtn: {
-    backgroundColor: "#F2F2F2",
-    borderColor: "#D8D8D8",
-  },
-
-  disabledText: {
-    color: "#999",
+  summaryEmptyText: {
+    fontSize: 13,
+    color: "#888",
     fontFamily: FONT_REGULAR,
+  },
+
+  // Bottom Navigation Bar
+  spacer: {
+    flex: 1,
+    minHeight: 40,
+  },
+  bottomBar: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    marginTop: 20,
+  },
+  cancelBtn: {
+    width: 120,
+    borderWidth: 1.8,
+    borderColor: "#333",
+    borderRadius: 15,
+    paddingVertical: 15,
+    alignItems: "center",
+    backgroundColor: "#FFF",
+  },
+  cancelBtnText: {
+    color: "#333",
+    fontFamily: FONT_BOLD,
+    fontSize: 16,
+  },
+  confirmBtn: {
+    width: 120,
+    backgroundColor: ORANGE,
+    borderRadius: 15,
+    paddingVertical: 15,
+    alignItems: "center",
+  },
+  confirmBtnText: {
+    color: "#FFF",
+    fontFamily: FONT_BOLD,
+    fontSize: 16,
   },
 });
 

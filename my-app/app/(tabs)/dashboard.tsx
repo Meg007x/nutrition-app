@@ -7,12 +7,14 @@ import {
   ScrollView,
   Pressable,
   Modal,
+  Image,
 } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { router } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { BASE_URL } from "../../constants/config";
+import { Brand } from "../../constants/theme";
 
 type BackendDashboardDTO = {
   userName: string;
@@ -31,6 +33,8 @@ type BackendDashboardDTO = {
   nextMeal?: {
     time?: string;
     name?: string;
+    foodName?: string;
+    imageUrl?: string;
     kcal?: number;
     tag?: string;
   } | null;
@@ -203,6 +207,8 @@ export default function DashboardScreen() {
     return {
       time: meal.time ?? "-",
       name: meal.name ?? "-",
+      foodName: meal.foodName ?? "",
+      imageUrl: meal.imageUrl ?? "",
       kcal: meal.kcal ?? 0,
       tag: meal.tag ?? "",
     };
@@ -311,11 +317,19 @@ export default function DashboardScreen() {
               )}
             </Pressable>
 
-            <Pressable
-              style={styles.streakPill}
+           <Pressable
+              style={[
+                styles.streakPill,
+                streakDays === 0 ? { backgroundColor: "#e0e0e0" } : { backgroundColor: "#f39c12" }
+              ]}
               onPress={() => setShowStreakModal(true)}
             >
-              <Text style={styles.streakText}>🔥 ต่อเนื่อง {streakDays} วัน</Text>
+              <Text style={[
+                styles.streakText,
+                streakDays === 0 ? { color: "#666" } : { color: "#fff" }
+              ]}>
+                {streakDays > 0 ? "🔥" : "⚪️"} ต่อเนื่อง {streakDays} วัน
+              </Text>
             </Pressable>
           </View>
         </View>
@@ -427,7 +441,11 @@ export default function DashboardScreen() {
           </View>
         )}
 
-        <Pressable style={styles.waterRow}>
+        <Pressable
+          style={styles.waterRow}
+          onPress={() => router.push("/water-log")}
+          accessibilityRole="button"
+        >
           <View style={styles.waterLeft}>
             <View style={styles.waterIcon}>
               <Ionicons name="water" size={18} color="#2a6ef7" />
@@ -452,12 +470,31 @@ export default function DashboardScreen() {
         </View>
 
         <View style={styles.mealCard}>
-          <Text style={styles.mealTime}>{nextMeal?.time ?? "-"}</Text>
-          <Text style={styles.mealName}>{nextMeal?.name ?? "-"}</Text>
-          <Text style={styles.mealSub}>
-            {nextMeal?.kcal ?? 0} kcal
-            {nextMeal?.tag ? ` • ${nextMeal.tag}` : ""}
-          </Text>
+          {nextMeal?.imageUrl ? (
+            <Image
+              source={{ uri: nextMeal.imageUrl }}
+              style={styles.mealImage}
+              resizeMode="cover"
+              accessibilityLabel={nextMeal.foodName || "ภาพเมนูอาหาร"}
+            />
+          ) : (
+            <View style={[styles.mealImage, styles.mealImagePlaceholder]}>
+              <Ionicons name="restaurant-outline" size={30} color="#999" />
+            </View>
+          )}
+          <View style={styles.mealInfo}>
+            <Text style={styles.mealTime}>
+              {nextMeal?.time ?? "-"}
+              {nextMeal?.name && nextMeal.name !== "-" ? ` • ${nextMeal.name}` : ""}
+              {nextMeal?.tag ? ` • ${nextMeal.tag}` : ""}
+            </Text>
+            <Text style={styles.mealName}>
+              {nextMeal?.foodName || "ยังไม่มีเมนูอาหารในแผน"}
+            </Text>
+            <Text style={styles.mealSub}>
+              {nextMeal?.foodName ? `${(nextMeal.kcal ?? 0).toLocaleString()} kcal` : "เลือกเมนูจากแผนอาหารได้"}
+            </Text>
+          </View>
         </View>
       </ScrollView>
     </SafeAreaView>
@@ -487,21 +524,24 @@ const styles = StyleSheet.create({
     color: "#555",
     fontSize: 15,
     fontWeight: "600",
+    fontFamily: "NotoSansThai",
   },
   emptyTitle: {
     fontSize: 20,
     fontWeight: "900",
     color: "#111",
+    fontFamily: "NotoSansThaiBold",
   },
   emptyDesc: {
     marginTop: 8,
     fontSize: 15,
     color: "#666",
     textAlign: "center",
+    fontFamily: "NotoSansThai",
   },
   loginAgainButton: {
     marginTop: 16,
-    backgroundColor: "#F5A400",
+    backgroundColor: Brand.primary,
     paddingHorizontal: 18,
     paddingVertical: 12,
     borderRadius: 12,
@@ -510,6 +550,7 @@ const styles = StyleSheet.create({
     color: "#fff",
     fontWeight: "900",
     fontSize: 15,
+    fontFamily: "NotoSansThaiBold",
   },
   header: {
     flexDirection: "row",
@@ -524,15 +565,18 @@ const styles = StyleSheet.create({
   welcome: {
     fontSize: 14,
     color: "#555",
+    fontFamily: "NotoSansThai",
   },
   name: {
     fontSize: 28,
     fontWeight: "700",
     color: "#111",
+    fontFamily: "NotoSansThaiBold",
   },
   date: {
     marginTop: 4,
     color: "#555",
+    fontFamily: "NotoSansThai",
   },
   weekLinkWrap: {
     marginTop: 6,
@@ -540,6 +584,7 @@ const styles = StyleSheet.create({
   weekLink: {
     color: "#2e7d32",
     fontWeight: "800",
+    fontFamily: "NotoSansThaiBold",
   },
   headerRight: {
     alignItems: "flex-end",
@@ -565,6 +610,7 @@ const styles = StyleSheet.create({
     color: "#fff",
     fontSize: 11,
     fontWeight: "900",
+    fontFamily: "NotoSansThaiBold",
   },
   streakPill: {
     backgroundColor: "#f39c12",
@@ -575,6 +621,7 @@ const styles = StyleSheet.create({
   streakText: {
     color: "#fff",
     fontWeight: "900",
+    fontFamily: "NotoSansThaiBold",
   },
   card: {
     marginTop: 14,
@@ -589,6 +636,7 @@ const styles = StyleSheet.create({
     fontWeight: "900",
     marginBottom: 10,
     color: "#111",
+    fontFamily: "NotoSansThaiBold",
   },
   rowBetween: {
     flexDirection: "row",
@@ -602,12 +650,14 @@ const styles = StyleSheet.create({
   label: {
     color: "#d00",
     fontWeight: "800",
+    fontFamily: "NotoSansThaiBold",
   },
   bigNumber: {
     fontSize: 36,
     fontWeight: "900",
     marginTop: 6,
     color: "#111",
+    fontFamily: "NotoSansThaiBold",
   },
   textDanger: {
     color: "#d00",
@@ -615,6 +665,7 @@ const styles = StyleSheet.create({
   sub: {
     color: "#555",
     marginTop: 4,
+    fontFamily: "NotoSansThai",
   },
   circle: {
     width: 110,
@@ -634,6 +685,7 @@ const styles = StyleSheet.create({
     fontSize: 22,
     fontWeight: "900",
     color: "#111",
+    fontFamily: "NotoSansThaiBold",
   },
   macroRow: {
     marginTop: 18,
@@ -659,12 +711,14 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: "#666",
     fontWeight: "800",
+    fontFamily: "NotoSansThaiBold",
   },
   macroValue: {
     marginTop: 6,
     fontSize: 16,
     fontWeight: "900",
     color: "#111",
+    fontFamily: "NotoSansThaiBold",
   },
   track: {
     marginTop: 8,
@@ -697,10 +751,12 @@ const styles = StyleSheet.create({
     color: "#fff",
     fontWeight: "900",
     fontSize: 16,
+    fontFamily: "NotoSansThaiBold",
   },
   alertBody: {
     color: "#fff",
     marginTop: 4,
+    fontFamily: "NotoSansThai",
   },
   reco: {
     marginTop: 12,
@@ -711,10 +767,12 @@ const styles = StyleSheet.create({
   recoTitle: {
     color: "#fff",
     fontWeight: "900",
+    fontFamily: "NotoSansThaiBold",
   },
   recoBody: {
     color: "#fff",
     marginTop: 6,
+    fontFamily: "NotoSansThai",
   },
   alertBlue: {
     marginTop: 12,
@@ -728,10 +786,12 @@ const styles = StyleSheet.create({
     color: "#1457b3",
     fontWeight: "900",
     fontSize: 15,
+    fontFamily: "NotoSansThaiBold",
   },
   alertBlueBody: {
     color: "#1457b3",
     marginTop: 4,
+    fontFamily: "NotoSansThai",
   },
   waterRow: {
     marginTop: 12,
@@ -764,11 +824,13 @@ const styles = StyleSheet.create({
   waterTitle: {
     fontWeight: "900",
     color: "#111",
+    fontFamily: "NotoSansThaiBold",
   },
   waterValue: {
     marginTop: 4,
     color: "#333",
     fontWeight: "700",
+    fontFamily: "NotoSansThaiBold",
   },
   nextMealHeader: {
     marginTop: 18,
@@ -780,10 +842,12 @@ const styles = StyleSheet.create({
     fontSize: 18,
     fontWeight: "900",
     color: "#111",
+    fontFamily: "NotoSansThaiBold",
   },
   nextMealLink: {
     color: "#2e7d32",
     fontWeight: "800",
+    fontFamily: "NotoSansThaiBold",
   },
   mealCard: {
     marginTop: 10,
@@ -792,21 +856,40 @@ const styles = StyleSheet.create({
     padding: 14,
     borderWidth: 1,
     borderColor: "#eee",
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+  },
+  mealImage: {
+    width: 82,
+    height: 82,
+    borderRadius: 12,
+    backgroundColor: "#f0f0f0",
+  },
+  mealImagePlaceholder: {
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  mealInfo: {
+    flex: 1,
   },
   mealTime: {
     color: "#2e7d32",
     fontWeight: "900",
+    fontFamily: "NotoSansThaiBold",
   },
   mealName: {
     fontSize: 16,
     fontWeight: "900",
     marginTop: 4,
     color: "#111",
+    fontFamily: "NotoSansThaiBold",
   },
   mealSub: {
     color: "#555",
     marginTop: 2,
     fontWeight: "700",
+    fontFamily: "NotoSansThaiBold",
   },
   modalOverlay: {
     flex: 1,
@@ -832,12 +915,14 @@ const styles = StyleSheet.create({
     fontWeight: "900",
     marginTop: 6,
     color: "#111",
+    fontFamily: "NotoSansThaiBold",
   },
   modalGreat: {
     fontSize: 20,
     fontWeight: "900",
     marginTop: 6,
     color: "#111",
+    fontFamily: "NotoSansThaiBold",
   },
   modalDesc: {
     textAlign: "center",
@@ -845,6 +930,7 @@ const styles = StyleSheet.create({
     marginTop: 10,
     lineHeight: 20,
     fontWeight: "600",
+    fontFamily: "NotoSansThai",
   },
   modalButton: {
     marginTop: 16,
@@ -859,5 +945,6 @@ const styles = StyleSheet.create({
     color: "#fff",
     fontWeight: "900",
     fontSize: 16,
+    fontFamily: "NotoSansThaiBold",
   },
 });

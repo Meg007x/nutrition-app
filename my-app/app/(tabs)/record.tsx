@@ -12,7 +12,7 @@ import { Ionicons, MaterialCommunityIcons } from "@expo/vector-icons";
 
 const { height } = Dimensions.get("window");
 
-const ORANGE = "#F28A1A";
+const ORANGE = "#F5A400";
 const BG = "#F4F4F4";
 const WHITE = "#FFFFFF";
 const BLACK = "#111111";
@@ -24,7 +24,7 @@ const CARD_HEIGHT = Math.min(220, Math.max(200, height * 0.40));
 
 export default function RecordScreen() {
   const handleOpenFoodScan = () => {
-    router.push("/food-scan");
+    router.push("/cart");
   };
 
   const handleOpenWaterLog = () => {
@@ -103,6 +103,7 @@ const styles = StyleSheet.create({
     color: GRAY,
     fontWeight: "700",
     marginBottom: 2,
+    fontFamily: "NotoSansThaiBold",
   },
 
   titleRow: {
@@ -115,6 +116,7 @@ const styles = StyleSheet.create({
     fontSize: 23,
     color: BLACK,
     fontWeight: "900",
+    fontFamily: "NotoSansThaiBold",
   },
 
   rightHeaderWrap: {
@@ -137,6 +139,7 @@ const styles = StyleSheet.create({
     fontSize: 15,
     color: "#666",
     fontWeight: "800",
+    fontFamily: "NotoSansThaiBold",
   },
 
   bellButton: {
@@ -177,5 +180,6 @@ const styles = StyleSheet.create({
     fontSize: 20,
     color: BLACK,
     fontWeight: "900",
+    fontFamily: "NotoSansThaiBold",
   },
 });
