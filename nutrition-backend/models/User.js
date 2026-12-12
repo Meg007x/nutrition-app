@@ -22,6 +22,11 @@ const UserSchema = new mongoose.Schema(
     password: { type: String, default: "" },
     auth_token_hash: { type: String, default: "", select: false },
     auth_token_expires_at: { type: Date, default: null },
+
+    // Admin role fields
+    role: { type: String, default: "user" },
+    is_owner: { type: Boolean, default: false },
+    promoted_at: { type: String, default: "" },
     avatar_url: { type: String, default: "" },
     gender: { type: String, default: "" },
     date_of_birth: { type: Date, default: null },

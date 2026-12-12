@@ -298,6 +298,9 @@ const loginUser = async (req, res) => {
       ...userWithoutPassword
     } = user;
 
+    // กำหนดค่าเริ่มต้น role เป็น "user" หากบัญชีทั่วไปยังไม่มีฟิลด์นี้ใน DB
+    userWithoutPassword.role = user.role || "user";
+
     return res.status(200).json({
       message: "เข้าสู่ระบบสำเร็จ",
       user: { ...userWithoutPassword, access_token: session.token }

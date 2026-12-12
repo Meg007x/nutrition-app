@@ -16,6 +16,7 @@ import { ThemedText } from "../components/themed-text";
 import { loginUser } from "../services/auth";
 import styles, { ORANGE } from "../style/login.styles";
 
+
 export default function LoginScreen() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -69,7 +70,16 @@ export default function LoginScreen() {
         await AsyncStorage.setItem("user_id", String(res.user.user_id));
       }
 
-      router.replace("/(tabs)/dashboard");
+      // เช็กสิทธิ์ว่าเป็นแอดมินหรือไม่
+      const isAdmin =
+        res.user?.role === "admin" || res.user?.is_admin === true;
+
+      if (isAdmin) {
+        router.replace("/admin"); // เปลี่ยน path ให้ตรงกับหน้าแอดมินของคุณ
+      } else {
+        router.replace("/(tabs)/dashboard");
+      }
+
     } catch (error: any) {
       const msg = error?.message || "กรุณาลองใหม่";
       if (msg.includes("ไม่พบบัญชี")) {
