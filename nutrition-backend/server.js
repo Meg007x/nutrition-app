@@ -4,8 +4,6 @@ const cors = require("cors");
 const path = require("path");
 const connectDB = require("./config/db");
 
-// ❌ ลบ 2 บรรทัดที่ทำให้เกิด Error ออก (เพราะเราไม่ได้ใช้และไม่จำเป็นต้องใช้ในไฟล์นี้)
-
 // 1. นำเข้า Routes
 const dashboardRoutes = require("./routes/dashboardRoutes");
 const foodRoutes = require("./routes/foodRoutes");
@@ -17,7 +15,7 @@ const scanSessionRoute = require("./routes/scanSessionRoute");
 const startNotificationCron = require('./utils/cronScheduler'); // นำเข้า Cron
 const notificationRoutes = require('./routes/notificationRoutes');
 const mealRoutes = require("./routes/mealRoutes");
-
+const adminRoutes = require("./routes/adminRoutes"); // นำเข้า adminRoutes
 
 const app = express();
 
@@ -45,7 +43,15 @@ app.use("/api/water-logs", waterLogRoute);
 app.use("/api/scan-sessions", scanSessionRoute);
 app.use('/api/notifications', notificationRoutes);
 app.use('/api/food', foodRoutes);
-app.get("/api/ingredients", (req, res, next) => { req.url = '/ingredients'; foodRoutes(req, res, next); });
+
+// แยก /api/ingredients: ถ้า Admin Studio เรียก (มี ?status=) ให้ไป adminRoutes ถ้า User ทั่วไปให้ไป foodRoutes เดิม
+app.get("/api/ingredients", (req, res, next) => {
+  if (req.query.status) return next();
+  req.url = '/ingredients';
+  return foodRoutes(req, res, next);
+});
+app.use("/api", adminRoutes);
+
 app.get("/api/disliked-foods", (req, res, next) => { req.url = '/disliked-foods'; foodRoutes(req, res, next); });
 app.use("/api/ai", aiRoute);
 app.use("/api/meal", mealRoutes);
