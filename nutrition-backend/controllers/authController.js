@@ -91,12 +91,298 @@ const normalizeActivity = (activity) => {
   return getActivityLabel(activity);
 };
 
+// ======================================================
+// Helper: แลก Authorization Code เป็นข้อมูลโปรไฟล์จากแต่ละค่าย
+// ======================================================
+const fetchSocialProfile = async (provider, code, redirectUri, codeVerifier) => {
+  if (provider === "google") {
+    const params = new URLSearchParams({
+      code,
+      client_id: process.env.GOOGLE_CLIENT_ID,
+      client_secret: process.env.GOOGLE_CLIENT_SECRET,
+      redirect_uri: redirectUri,
+      grant_type: "authorization_code",
+    });
+    if (codeVerifier) params.append("code_verifier", codeVerifier);
+
+    const tokenRes = await fetch("https://oauth2.googleapis.com/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: params.toString(),
+    });
+    const tokenData = await tokenRes.json();
+    if (!tokenRes.ok || !tokenData.access_token) {
+      throw new Error(tokenData.error_description || "ไม่สามารถยืนยันตัวตนกับ Google ได้");
+    }
+
+    const userRes = await fetch("https://www.googleapis.com/oauth2/v2/userinfo", {
+      headers: { Authorization: `Bearer ${tokenData.access_token}` },
+    });
+    const userData = await userRes.json();
+    return {
+      provider_id: String(userData.id),
+      email: userData.email ? String(userData.email).trim().toLowerCase() : "",
+      username: userData.name || "",
+      avatar_url: userData.picture || "",
+    };
+  }
+
+  if (provider === "line") {
+    const params = new URLSearchParams({
+      grant_type: "authorization_code",
+      code,
+      redirect_uri: redirectUri,
+      client_id: process.env.LINE_CHANNEL_ID,
+      client_secret: process.env.LINE_CHANNEL_SECRET,
+    });
+    if (codeVerifier) params.append("code_verifier", codeVerifier);
+
+    const tokenRes = await fetch("https://api.line.me/oauth2/v2.1/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: params.toString(),
+    });
+    const tokenData = await tokenRes.json();
+    if (!tokenRes.ok || !tokenData.access_token) {
+      throw new Error(tokenData.error_description || "ไม่สามารถยืนยันตัวตนกับ LINE ได้");
+    }
+
+    const profileRes = await fetch("https://api.line.me/v2/profile", {
+      headers: { Authorization: `Bearer ${tokenData.access_token}` },
+    });
+    const profileData = await profileRes.json();
+
+    // ถอดรหัส id_token เพื่อดึง email (ถ้าผู้ใช้กดอนุญาต)
+    let email = "";
+    if (tokenData.id_token) {
+      try {
+        const payload = JSON.parse(
+          Buffer.from(tokenData.id_token.split(".")[1], "base64").toString("utf8")
+        );
+        if (payload.email) email = String(payload.email).trim().toLowerCase();
+      } catch (e) { /* ไม่มีอีเมลไม่เป็นไร */ }
+    }
+
+    return {
+      provider_id: String(profileData.userId),
+      email,
+      username: profileData.displayName || "",
+      avatar_url: profileData.pictureUrl || "",
+    };
+  }
+
+  if (provider === "discord") {
+    const params = new URLSearchParams({
+      client_id: process.env.DISCORD_CLIENT_ID,
+      client_secret: process.env.DISCORD_CLIENT_SECRET,
+      grant_type: "authorization_code",
+      code,
+      redirect_uri: redirectUri,
+    });
+    if (codeVerifier) params.append("code_verifier", codeVerifier);
+
+    const tokenRes = await fetch("https://discord.com/api/oauth2/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: params.toString(),
+    });
+    const tokenData = await tokenRes.json();
+    if (!tokenRes.ok || !tokenData.access_token) {
+      throw new Error(tokenData.error_description || "ไม่สามารถยืนยันตัวตนกับ Discord ได้");
+    }
+
+    const userRes = await fetch("https://discord.com/api/users/@me", {
+      headers: { Authorization: `Bearer ${tokenData.access_token}` },
+    });
+    const userData = await userRes.json();
+    const avatarUrl = userData.avatar
+      ? `https://cdn.discordapp.com/avatars/${userData.id}/${userData.avatar}.png`
+      : "";
+
+    return {
+      provider_id: String(userData.id),
+      email: userData.email ? String(userData.email).trim().toLowerCase() : "",
+      username: userData.global_name || userData.username || "",
+      avatar_url: avatarUrl,
+    };
+  }
+
+  if (provider === "github") {
+    const bodyData = {
+      client_id: process.env.GITHUB_CLIENT_ID,
+      client_secret: process.env.GITHUB_CLIENT_SECRET,
+      code,
+      redirect_uri: redirectUri,
+    };
+    if (codeVerifier) bodyData.code_verifier = codeVerifier;
+
+    const tokenRes = await fetch("https://github.com/login/oauth/access_token", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify(bodyData),
+    });
+    const tokenData = await tokenRes.json();
+    if (!tokenRes.ok || !tokenData.access_token) {
+      throw new Error(tokenData.error_description || "ไม่สามารถยืนยันตัวตนกับ GitHub ได้");
+    }
+
+    const userRes = await fetch("https://api.github.com/user", {
+      headers: {
+        Authorization: `Bearer ${tokenData.access_token}`,
+        "User-Agent": "NutritionApp",
+      },
+    });
+    const userData = await userRes.json();
+
+    let email = userData.email ? String(userData.email).trim().toLowerCase() : "";
+    if (!email) {
+      try {
+        const emailRes = await fetch("https://api.github.com/user/emails", {
+          headers: {
+            Authorization: `Bearer ${tokenData.access_token}`,
+            "User-Agent": "NutritionApp",
+          },
+        });
+        const emails = await emailRes.json();
+        if (Array.isArray(emails)) {
+          const primary = emails.find((e) => e.primary && e.verified) || emails[0];
+          if (primary?.email) email = String(primary.email).trim().toLowerCase();
+        }
+      } catch (e) { /* ไม่บังคับ */ }
+    }
+
+    return {
+      provider_id: String(userData.id),
+      email,
+      username: userData.name || userData.login || "",
+      avatar_url: userData.avatar_url || "",
+    };
+  }
+
+  throw new Error("ไม่รองรับผู้ให้บริการ Social Login นี้");
+};
+
+// ======================================================
+// POST /api/auth/social-login
+// ======================================================
+const socialLogin = async (req, res) => {
+  try {
+    const db = mongoose.connection.db;
+    const { provider, code, redirect_uri, code_verifier } = req.body;
+
+    if (!provider || !code || !redirect_uri) {
+      return res.status(400).json({ message: "ข้อมูลสำหรับ Social Login ไม่ครบถ้วน" });
+    }
+
+    const normalizedProvider = String(provider).trim().toLowerCase();
+    const profile = await fetchSocialProfile(
+      normalizedProvider,
+      code,
+      redirect_uri,
+      code_verifier
+    );
+
+    // 1. ค้นหาจาก provider + provider_id ก่อน
+    let user = await db.collection('Users').findOne({
+      auth_provider: normalizedProvider,
+      provider_id: profile.provider_id,
+    });
+
+    // 2. ถ้าไม่เจอ แต่ค่ายนี้ส่ง email มา ให้เช็กว่าเคยสมัครด้วย email นี้ไว้หรือยัง
+    if (!user && profile.email) {
+      user = await db.collection('Users').findOne({ email: profile.email });
+    }
+
+    const session = createSession();
+
+    // 3. กรณีเคยมีบัญชีอยู่แล้ว
+    if (user) {
+      const updateFields = {
+        auth_token_hash: session.tokenHash,
+        auth_token_expires_at: session.expiresAt,
+        updated_at: new Date(),
+      };
+      // ผูก provider_id ให้เรียบร้อยหากเดิมสมัครด้วยอีเมลปกติ
+      if (!user.provider_id) {
+        updateFields.auth_provider = normalizedProvider;
+        updateFields.provider_id = profile.provider_id;
+      }
+      if (!user.avatar_url && profile.avatar_url) {
+        updateFields.avatar_url = profile.avatar_url;
+      }
+
+      await db.collection('Users').updateOne(
+        { user_id: user.user_id },
+        { $set: updateFields }
+      );
+
+      const {
+        password,
+        auth_token_hash,
+        auth_token_expires_at,
+        ...userWithoutPassword
+      } = { ...user, ...updateFields };
+
+      userWithoutPassword.role = user.role || "user";
+
+      return res.status(200).json({
+        message: "เข้าสู่ระบบสำเร็จ",
+        is_new_user: !user.onboarding_completed,
+        user: { ...userWithoutPassword, access_token: session.token },
+      });
+    }
+
+    // 4. กรณีผู้ใช้ใหม่ (สร้างบัญชีพื้นฐานไว้ก่อน โดยตั้ง onboarding_completed: false)
+    const newSocialUser = {
+      user_id: "U" + crypto.randomUUID(),
+      auth_token_hash: session.tokenHash,
+      auth_token_expires_at: session.expiresAt,
+      username: profile.username,
+      email: profile.email,
+      password: "",
+      auth_provider: normalizedProvider,
+      provider_id: profile.provider_id,
+      avatar_url: profile.avatar_url,
+      role: "user",
+      onboarding_completed: false,
+      current_streak: 0,
+      last_active_date: null,
+      created_at: new Date(),
+      updated_at: new Date(),
+    };
+
+    await db.collection('Users').insertOne(newSocialUser);
+
+    const {
+      password,
+      auth_token_hash,
+      auth_token_expires_at,
+      ...userWithoutPassword
+    } = newSocialUser;
+
+    return res.status(201).json({
+      message: "ยืนยันตัวตนสำเร็จ กรุณากรอกข้อมูลร่างกายเพิ่มเติม",
+      is_new_user: true,
+      user: { ...userWithoutPassword, access_token: session.token },
+    });
+  } catch (error) {
+    console.error("Social Login Error:", error);
+    return res.status(500).json({
+      message: error.message || "เกิดข้อผิดพลาดในการเข้าสู่ระบบผ่าน Social",
+    });
+  }
+};
+
 const registerUser = async (req, res) => {
   try {
     const db = mongoose.connection.db;
     const d = req.body;
+    const isSocialOnboarding = Boolean(d.user_id && d.auth_provider && d.auth_provider !== "local");
 
-    if (!d.username || !d.email || !d.password) {
+    if (!d.username || (!isSocialOnboarding && (!d.email || !d.password))) {
       return res.status(400).json({ message: "กรุณากรอกชื่อผู้ใช้ อีเมล และรหัสผ่านให้ครบ" });
     }
 
@@ -108,11 +394,17 @@ const registerUser = async (req, res) => {
       return res.status(400).json({ message: "กรุณากรอกส่วนสูงและน้ำหนักให้ครบ" });
     }
 
-    const normalizedEmail = String(d.email).trim().toLowerCase();
+    const normalizedEmail = d.email ? String(d.email).trim().toLowerCase() : "";
 
-    const existingUser = await db.collection('Users').findOne({ email: normalizedEmail });
-    if (existingUser) {
-      return res.status(400).json({ message: "อีเมลนี้ถูกใช้งานแล้ว!" });
+    // เช็กอีเมลซ้ำ (ยกเว้นบัญชีของตัวเองที่กำลังทำ Social Onboarding)
+    if (normalizedEmail) {
+      const emailQuery = isSocialOnboarding
+        ? { email: normalizedEmail, user_id: { $ne: d.user_id } }
+        : { email: normalizedEmail };
+      const existingUser = await db.collection('Users').findOne(emailQuery);
+      if (existingUser) {
+        return res.status(400).json({ message: "อีเมลนี้ถูกใช้งานแล้ว!" });
+      }
     }
 
     const normalizedGender = normalizeGender(d.gender);
@@ -145,12 +437,17 @@ const registerUser = async (req, res) => {
     }
     const adviceText = generateAdvice(bmiResult.status, normalizedGoal);
 
-    const salt = await bcrypt.genSalt(10);
-    const hashedPassword = await bcrypt.hash(d.password, salt);
+    let hashedPassword = "";
+    if (d.password) {
+      const salt = await bcrypt.genSalt(10);
+      hashedPassword = await bcrypt.hash(d.password, salt);
+    }
 
     const session = createSession();
-    const newUser = {
-      user_id: "U" + crypto.randomUUID(),
+    const targetUserId = isSocialOnboarding ? d.user_id : "U" + crypto.randomUUID();
+
+    const userData = {
+      user_id: targetUserId,
       auth_token_hash: session.tokenHash,
       auth_token_expires_at: session.expiresAt,
 
@@ -158,6 +455,9 @@ const registerUser = async (req, res) => {
       username: d.username,
       email: normalizedEmail,
       password: hashedPassword,
+      auth_provider: d.auth_provider || "local",
+      provider_id: d.provider_id || "",
+      avatar_url: d.avatar_url || "",
       gender: normalizedGender,
       date_of_birth: d.date_of_birth,
       age: age,
@@ -187,7 +487,7 @@ const registerUser = async (req, res) => {
         target_fat_g: macroTargets.target_fat_g,
       },
 
-// [หน้า 6] การแพ้อาหาร (แก้ให้เป็น Object)
+      // [หน้า 6] การแพ้อาหาร (แก้ให้เป็น Object)
       allergies: (typeof d.allergies === 'object' && d.allergies !== null && !Array.isArray(d.allergies)) ? 
         d.allergies : { veg: [], condiment: [], meat: [], other: [] },
       allergies_v2: Array.isArray(d.allergies_v2) ? d.allergies_v2 : [],
@@ -209,41 +509,51 @@ const registerUser = async (req, res) => {
         advice: adviceText,
       },
 
-        onboarding_completed: true,
-      
-      // 🔥 เติม 2 บรรทัดนี้สำหรับระบบไฟ (Streak) ให้ผู้ใช้ใหม่
-        current_streak: 0,
-        last_active_date: null,
-
-        created_at: new Date(),
-        updated_at: new Date()
+      onboarding_completed: true,
+      current_streak: 0,
+      last_active_date: null,
+      updated_at: new Date()
     };
 
-    // 1. บันทึกข้อมูลลง Collection Users
-    await db.collection('Users').insertOne(newUser);
+    if (isSocialOnboarding) {
+      await db.collection('Users').updateOne(
+        { user_id: targetUserId },
+        { $set: userData },
+        { upsert: true }
+      );
+    } else {
+      userData.created_at = new Date();
+      await db.collection('Users').insertOne(userData);
+    }
 
-    // 🚀 2. สร้าง BodyLogs ประวัติน้ำหนักวันแรก (Day 1) ลง Database ทันที
+    // 🚀 สร้าง BodyLogs ประวัติน้ำหนักวันแรก (Day 1) ลง Database ทันที
     const currentMonth = `${new Date().getFullYear()}${String(new Date().getMonth() + 1).padStart(2, '0')}`;
-    const initialBodyLog = {
-      _id: `body_${newUser.user_id}_${currentMonth}`,
-      user_id: newUser.user_id,
-      history: [
-        {
-          date: new Date(), // วันที่สมัครสมาชิก
-          weight: newUser.weight_kg, // น้ำหนักตั้งต้น
-          bmi: bmiResult.bmi, 
-          source: "manual"
+    const bodyLogId = `body_${targetUserId}_${currentMonth}`;
+    await db.collection('BodyLogs').updateOne(
+      { _id: bodyLogId },
+      {
+        $setOnInsert: {
+          _id: bodyLogId,
+          user_id: targetUserId,
+          history: [
+            {
+              date: new Date(),
+              weight: userData.weight_kg,
+              bmi: bmiResult.bmi,
+              source: "manual"
+            }
+          ]
         }
-      ]
-    };
-    await db.collection('BodyLogs').insertOne(initialBodyLog);
+      },
+      { upsert: true }
+    );
 
     const {
       password,
       auth_token_hash,
       auth_token_expires_at,
       ...userWithoutPassword
-    } = newUser;
+    } = userData;
 
     return res.status(201).json({
       message: "🎉 บันทึกข้อมูลสมาชิกและประวัติน้ำหนักเรียบร้อย!",
@@ -274,6 +584,12 @@ const loginUser = async (req, res) => {
       return res.status(404).json({ message: "ไม่พบบัญชีผู้ใช้นี้" });
     }
 
+    if (!user.password) {
+      return res.status(400).json({
+        message: `บัญชีนี้ลงทะเบียนผ่าน ${user.auth_provider || "Social"} กรุณากดปุ่มเข้าสู่ระบบด้านล่าง`,
+      });
+    }
+
     const isMatch = await bcrypt.compare(password, user.password);
 
     if (!isMatch) {
@@ -298,7 +614,6 @@ const loginUser = async (req, res) => {
       ...userWithoutPassword
     } = user;
 
-    // กำหนดค่าเริ่มต้น role เป็น "user" หากบัญชีทั่วไปยังไม่มีฟิลด์นี้ใน DB
     userWithoutPassword.role = user.role || "user";
 
     return res.status(200).json({
@@ -314,4 +629,4 @@ const loginUser = async (req, res) => {
   }
 };
 
-module.exports = { registerUser, loginUser };
+module.exports = { registerUser, loginUser, socialLogin };

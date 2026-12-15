@@ -23,10 +23,16 @@ const UserSchema = new mongoose.Schema(
     auth_token_hash: { type: String, default: "", select: false },
     auth_token_expires_at: { type: Date, default: null },
 
+    // Social Login fields
+    auth_provider: { type: String, default: "local" },
+    provider_id: { type: String, default: "" },
+
     // Admin role fields
     role: { type: String, default: "user" },
     is_owner: { type: Boolean, default: false },
     promoted_at: { type: String, default: "" },
+    auth_token_hash: { type: String, default: "", select: false },
+    auth_token_expires_at: { type: Date, default: null },
     avatar_url: { type: String, default: "" },
     gender: { type: String, default: "" },
     date_of_birth: { type: Date, default: null },
@@ -126,6 +132,7 @@ const UserSchema = new mongoose.Schema(
 
 UserSchema.index({ user_id: 1 }, { unique: true });
 UserSchema.index({ email: 1 }, { sparse: true });
+UserSchema.index({ auth_provider: 1, provider_id: 1 }, { sparse: true });
 UserSchema.index({ auth_token_hash: 1, auth_token_expires_at: 1 });
 
 module.exports = mongoose.model("User", UserSchema);

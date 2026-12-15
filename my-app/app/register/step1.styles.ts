@@ -357,6 +357,79 @@ const styles = StyleSheet.create({
     color: "#333",
     fontFamily: FONT_BOLD,
   },
+
+  // =========================================================
+  // ส่วนที่เพิ่มใหม่สำหรับปุ่มสมัครด่วน Social Login
+  // =========================================================
+  quickSocialCard: {
+    marginTop: 14,
+    backgroundColor: CARD,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: BORDER,
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+  },
+
+  quickSocialTitle: {
+    fontSize: 14,
+    color: "#555",
+    textAlign: "center",
+    marginBottom: 10,
+    fontFamily: FONT_BOLD,
+  },
+
+  quickSocialRow: {
+    flexDirection: "row",
+    justifyContent: "center",
+    gap: 14,
+  },
+
+  quickSocialButton: {
+    width: 46,
+    height: 46,
+    borderRadius: 23,
+    backgroundColor: "#FAFAFA",
+    borderWidth: 1,
+    borderColor: "#E5E5E5",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+
+  socialConnectedBanner: {
+    marginTop: 14,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    backgroundColor: "#E8F5E9",
+    borderWidth: 1,
+    borderColor: "#A5D6A7",
+    borderRadius: 14,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+  },
+
+  socialConnectedLeft: {
+    flexDirection: "row",
+    alignItems: "center",
+    flex: 1,
+  },
+
+  socialConnectedText: {
+    fontSize: 13,
+    color: "#1B5E20",
+    marginLeft: 8,
+    flexShrink: 1,
+    fontFamily: FONT_BOLD,
+  },
+
+  socialDisconnectText: {
+    fontSize: 13,
+    color: "#D32F2F",
+    textDecorationLine: "underline",
+    marginLeft: 8,
+    fontFamily: FONT_BOLD,
+  },
 });
 
 export default styles;
