@@ -9,6 +9,8 @@
 
 const mongoose = require("mongoose");
 const Ingredient = require("../models/Ingredient");
+const { calculateTargetCalories } = require("./calorieTargets");
+const { calculateMacroTargets } = require("./macroTargets");
 
 // ======================================================
 // Helper: safe number
@@ -85,59 +87,42 @@ async function calculateFromIngredients(ingredients) {
 // ======================================================
 async function getNutritionWithFallback(food) {
   if (!food) return zeroNutrition();
-
-  // ลองคำนวณจาก ingredients ก่อน
-  if (Array.isArray(food.ingredients) && food.ingredients.length > 0) {
-    var hasWeight = food.ingredients.some(function(ing) {
-      return ing.weight_g > 0 || ing.qty > 0;
-    });
-
-    if (hasWeight) {
-      var calculated = await calculateFromIngredients(food.ingredients);
-      // ถ้าได้ค่ามากกว่า 0 ถือว่าสำเร็จ
-      if (calculated.kcal > 0) return calculated;
-    }
-  }
-
-  // Fallback: nutrition_per_portion (Static)
-  var np = food.nutrition_per_portion || {};
+  // New MasterFood rows store nutrition per 100 g. Convert it using the
+  // documented serving weight when one exists; otherwise keep the per-100 g basis.
+  var per100g = food.nutrition_per_100g;
+  var np = per100g || food.nutrition_per_portion || {};
+  var factor = per100g
+    ? (num(food.portion_reference && food.portion_reference.total_weight_g) || 100) / 100
+    : 1;
   return {
-    kcal:       num(np.kcal),
-    protein_g:  num(np.protein_g),
-    carb_g:     num(np.carb_g),
-    fat_g:      num(np.fat_g),
-    fiber_g:    num(np.fiber_g),
-    sodium_mg:  num(np.sodium_mg),
+    kcal:       num(np.kcal) * factor,
+    protein_g:  num(np.protein_g) * factor,
+    carb_g:     num(np.carb_g) * factor,
+    fat_g:      num(np.fat_g) * factor,
+    fiber_g:    num(np.fiber_g) * factor,
+    sodium_mg:  num(np.sodium_mg) * factor,
   };
 }
 
 // ======================================================
 // Calculate goal-adjusted targets (Single Source of Truth)
-// Same formula as frontend step1.calculateAdjustedKcal
+// Keep goal adjustments aligned with the frontend calorie target helper.
 // ======================================================
 function buildAdjustedTargets(user) {
   var tdee = num(user?.health_goals?.tdee_target_kcal);
   var protein = num(user?.health_goals?.protein_target_g);
-  var goal = String(user?.health_goals?.primary_goal || '').trim().toLowerCase();
-
-  // Apply goal-based calorie adjustment (mirrors frontend step1)
-  var targetCalories = tdee;
-  if (goal === 'ลดน้ำหนัก' || goal === 'lose_weight' || goal === 'ลดน้ำหนัก/ลดไขมัน') {
-    targetCalories = Math.max(1000, Math.round(tdee - 300));
-  } else if (goal === 'เพิ่มน้ำหนัก' || goal === 'gain_weight') {
-    targetCalories = Math.round(tdee + 300);
-  } else if (goal === 'เพิ่มกล้ามเนื้อ' || goal === 'build_muscle') {
-    targetCalories = Math.round(tdee + 200);
+  var goal = user?.health_goals?.primary_goal;
+  var targetCalories = calculateTargetCalories(tdee, goal);
+  var macros = calculateMacroTargets(targetCalories, protein);
+  if (!macros.valid) {
+    throw new Error(macros.message);
   }
 
-  var carb_g = targetCalories > 0 ? Math.round((targetCalories * 0.5) / 4) : 0;
-  var fat_g  = targetCalories > 0 ? Math.round((targetCalories * 0.25) / 9) : 0;
-
   return {
-    target_calories: targetCalories,
-    target_protein_g: protein,
-    target_carb_g: carb_g,
-    target_fat_g: fat_g,
+    target_calories: macros.target_calories,
+    target_protein_g: macros.target_protein_g,
+    target_carb_g: macros.target_carb_g,
+    target_fat_g: macros.target_fat_g,
   };
 }
 
@@ -164,14 +149,20 @@ function buildDailyTarget(user) {
   // Source 2: Fallback to formula
   var tdee = num(user?.health_goals?.tdee_target_kcal);
   var protein = num(user?.health_goals?.protein_target_g);
-  var carb = tdee > 0 ? Math.round((tdee * 0.5) / 4) : 0;
-  var fat  = tdee > 0 ? Math.round((tdee * 0.25) / 9) : 0;
+  var targetCalories = calculateTargetCalories(
+    tdee,
+    user?.health_goals?.primary_goal
+  );
+  var macros = calculateMacroTargets(targetCalories, protein);
+  if (!macros.valid) {
+    throw new Error(macros.message);
+  }
 
   return {
-    target_kcal: tdee,
-    target_protein_g: protein,
-    target_carb_g: carb,
-    target_fat_g: fat,
+    target_kcal: macros.target_calories,
+    target_protein_g: macros.target_protein_g,
+    target_carb_g: macros.target_carb_g,
+    target_fat_g: macros.target_fat_g,
   };
 }
 

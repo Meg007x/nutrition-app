@@ -313,7 +313,7 @@ export default function FoodDetailScreen() {
 
             <View style={styles.calorieCard}>
               <Text style={styles.calorieValue}>
-                {Number(kcal).toLocaleString()}
+                ประมาณ {Number(kcal).toLocaleString()}
               </Text>
 
               <Text style={styles.calorieUnit}>

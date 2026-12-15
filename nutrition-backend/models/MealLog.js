@@ -63,6 +63,7 @@ const MealLogSchema = new mongoose.Schema(
     meal_order: { type: Number, default: 0 },
 
     source_plan_id: { type: String, default: null },
+    source_slot_index: { type: Number, default: null },
     is_from_daily_plan: { type: Boolean, default: false },
 
     daily_targets: {

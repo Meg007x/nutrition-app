@@ -1,7 +1,7 @@
 import { StyleSheet, Platform } from 'react-native';
-import { Brand } from '../constants/theme';
 
-export const ORANGE = "#EBA032";
+export const ORANGE = "#F5A400";
+
 export const BG = "#F3F3F3";
 
 export const styles = StyleSheet.create({

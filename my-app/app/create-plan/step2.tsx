@@ -1,4 +1,5 @@
 import React, {
+  useCallback,
   useEffect,
   useMemo,
   useState,
@@ -21,11 +22,11 @@ import {
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { router, useLocalSearchParams } from "expo-router";
-import axios from "axios";
+import axios, { isAxiosError } from "axios";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { BASE_URL } from "../../constants/config";
 
-const ORANGE = "#DF9226";
+const ORANGE = "#F5A400";
 
 // ======================================================
 // Types
@@ -37,6 +38,7 @@ type Food = {
   name_en?: string;
   image?: string;
   image_url?: string;
+  images?: string[];
   category?: string;
   kcal?: number;
   nutrition_per_portion?: {
@@ -50,6 +52,10 @@ type Food = {
   portion?: {
     gram?: number;
     unit?: string;
+  };
+  portion_reference?: {
+    total_weight_g?: number;
+    unit_label?: string;
   };
   ingredients?: any[];
 };
@@ -65,8 +71,11 @@ type Slot = {
     fat_g?: number;
   };
   main_food?: Food | null;
+  addons?: Food[];
   is_swapped?: boolean;
 };
+
+type FoodCategoryOption = { field: "category" | "category_type"; value: string; label: string };
 
 type DailyPlan = {
   plan_id: string;
@@ -130,7 +139,7 @@ function mealIcon(mt: string) {
 // ======================================================
 function getFoodImage(food: any): string | null {
   if (!food) return null;
-  const image = food.image || food.image_url || null;
+  const image = food.image || food.image_url || food.images?.[0] || null;
   if (!image || typeof image !== "string") return null;
   const value = image.trim();
   if (!value) return null;
@@ -190,71 +199,51 @@ export default function Step2Screen() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [userId, setUserId] = useState<string>("");
-  // User profile targets (Single Source of Truth)
-  const [userTargets, setUserTargets] = useState<{ kcal: number; protein_g: number; carb_g: number; fat_g: number }>({ kcal: 0, protein_g: 0, carb_g: 0, fat_g: 0 });
 
   // Swap Modal State
   const [showSwapModal, setShowSwapModal] = useState(false);
-  const [selSlot, setSelSlot] = useState<{ date: string; idx: number; name: string } | null>(null);
+  const [selSlot, setSelSlot] = useState<{ date: string; idx: number; name: string; mode: "replace" | "add" } | null>(null);
   const [searchQ, setSearchQ] = useState("");
+  const [kcalFilter, setKcalFilter] = useState("");
+  const [calorieFilterInfo, setCalorieFilterInfo] = useState<{
+    target_kcal: number;
+    tolerance: number;
+    has_matches: boolean;
+  } | null>(null);
   const [safeFoods, setSafeFoods] = useState<any[]>([]);
+  const [foodCategories, setFoodCategories] = useState<FoodCategoryOption[]>([]);
+  const [selectedFoodCategory, setSelectedFoodCategory] = useState<FoodCategoryOption | null>(null);
   const [searching, setSearching] = useState(false);
+  const [safeFoodsError, setSafeFoodsError] = useState("");
+  const [activeAllergyLabels, setActiveAllergyLabels] = useState<string[]>([]);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Detail Modal State
   const [showFoodDetail, setShowFoodDetail] = useState(false);
   const [selectedFood, setSelectedFood] = useState<any>(null);
+  const [savingFoodSelection, setSavingFoodSelection] = useState(false);
+  const [foodDetailTab, setFoodDetailTab] = useState<"nutrition" | "ingredients">("nutrition");
+  const [foodDetailLoading, setFoodDetailLoading] = useState(false);
 
   const selectedDate = dateTabs[selectedDay];
   const selectedPlan = plans.find((p) => p.date === selectedDate);
 
   // ─── Initialization ───
-  useEffect(() => {
-    loadUserId().then(() => loadPlans());
-  }, [planId]);
-
-  async function loadUserId() {
+  const loadUserId = useCallback(async () => {
     try {
       const raw = await AsyncStorage.getItem("currentUser");
       if (raw) {
         const obj = JSON.parse(raw);
         if (obj?.user_id) {
           setUserId(String(obj.user_id));
-          // Load user profile targets (Single Source of Truth)
-          const hg = obj?.health_goals;
-          if (hg?.target_calories > 0) {
-            setUserTargets({
-              kcal: Number(hg.target_calories) || 0,
-              protein_g: Number(hg.protein_target_g) || 0,
-              carb_g: Number(hg.target_carb_g) || 0,
-              fat_g: Number(hg.target_fat_g) || 0,
-            });
-          } else {
-            // Fetch from API if not in local storage
-            try {
-              const resp = await fetch(`${BASE_URL}/api/users/profile?userId=${obj.user_id}`);
-              const profileJson = await resp.json();
-              if (profileJson?.success && profileJson?.data?.health_goals) {
-                const p = profileJson.data.health_goals;
-                setUserTargets({
-                  kcal: Number(p.target_calories) || Number(p.tdee_target_kcal) || 0,
-                  protein_g: Number(p.protein_target_g) || 0,
-                  carb_g: Number(p.target_carb_g) || 0,
-                  fat_g: Number(p.target_fat_g) || 0,
-                });
-              }
-            } catch (e) {
-              console.log("loadUserTargets API error:", e);
-            }
-          }
         }
       }
     } catch (e) {
       console.log("loadUserId error:", e);
     }
-  }
+  }, []);
 
-  async function loadPlans() {
+  const loadPlans = useCallback(async () => {
     try {
       setLoading(true);
       if (!planId) throw new Error("ไม่พบ plan_id");
@@ -267,42 +256,229 @@ export default function Step2Screen() {
     } finally {
       setLoading(false);
     }
-  }
+  }, [planId]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const initialize = async () => {
+      await loadUserId();
+      if (!cancelled) {
+        await loadPlans();
+      }
+    };
+
+    void initialize();
+    return () => {
+      cancelled = true;
+    };
+  }, [loadPlans, loadUserId]);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current) {
+        clearTimeout(timerRef.current);
+      }
+    };
+  }, []);
 
   // ─── Safe Swap Foods (Strict Allergen Filtering Backend Call) ───
-  async function loadSafeFoods(query: string = "") {
-    if (!userId) return;
+  function extractFoodCategories(foods: any[]): FoodCategoryOption[] {
+    const options = foods.map((food) => {
+      const field = food?.category_type ? "category_type" as const : "category" as const;
+      const value = String(food?.category_type || food?.category || "").trim();
+      const label = String(food?.category_type_label || food?.category || value).trim();
+      return value ? { field, value, label } : null;
+    }).filter((item): item is FoodCategoryOption => !!item);
+    return [...new Map(options.map((item) => [`${item.field}:${item.value}`, item])).values()]
+      .sort((a, b) => a.label.localeCompare(b.label));
+  }
+
+  async function loadSafeFoods(query: string = "", targetKcal?: number, category: FoodCategoryOption | null = selectedFoodCategory) {
+    if (!userId) {
+      setSafeFoods([]);
+      setSafeFoodsError("ไม่พบข้อมูลผู้ใช้ กรุณาเข้าสู่ระบบใหม่");
+      return;
+    }
     setSearching(true);
+    setSafeFoodsError("");
     try {
       // Backend api/meal/safe-foods MUST enforce allergen logic using user_id
-      const url = `${BASE_URL}/api/meal/safe-foods?user_id=${encodeURIComponent(userId)}&q=${encodeURIComponent(query)}&limit=30`;
+      const params = new URLSearchParams({
+        user_id: userId,
+        q: query,
+        limit: "all",
+      });
+      if (category) {
+        params.set("category", category.value);
+        params.set("category_field", category.field);
+        params.set("category_label", category.label);
+      }
+      if (targetKcal !== undefined) {
+        params.set("target_kcal", String(targetKcal));
+        params.set("kcal_tolerance", "50");
+      }
+      const url = `${BASE_URL}/api/meal/safe-foods?${params.toString()}`;
       const response = await axios.get(url, { timeout: 15000 });
       if (response.data?.success) {
-        setSafeFoods(response.data.foods || []);
+        const foods = response.data.foods || [];
+        setSafeFoods(foods);
+        setActiveAllergyLabels(Array.isArray(response.data.allergy_filters) ? response.data.allergy_filters : []);
+        const fromFoods = extractFoodCategories(foods);
+        if (fromFoods.length) {
+          setFoodCategories((previous) => {
+            const merged = [...previous, ...fromFoods];
+            return [...new Map(merged.map((item) => [`${item.field}:${item.value}`, item])).values()]
+              .sort((a, b) => a.label.localeCompare(b.label));
+          });
+        }
+        setCalorieFilterInfo(response.data.calorie_filter || null);
       } else {
         setSafeFoods([]);
+        setCalorieFilterInfo(null);
       }
     } catch (e) {
       console.error("loadSafeFoods error:", e);
       setSafeFoods([]);
+      setCalorieFilterInfo(null);
+      setSafeFoodsError(
+        isAxiosError(e)
+          ? e.response?.data?.message || e.message
+          : "ไม่สามารถค้นหาเมนูอาหารได้"
+      );
     } finally {
       setSearching(false);
     }
   }
 
+  useEffect(() => {
+    let cancelled = false;
+    axios.get(`${BASE_URL}/api/meal/food-categories`, { timeout: 15000 })
+      .then((response) => {
+        if (!cancelled && response.data?.success) {
+          setFoodCategories(Array.isArray(response.data.categories) ? response.data.categories : []);
+        }
+      })
+      .catch((error) => console.warn("Could not load food categories:", error));
+    return () => { cancelled = true; };
+  }, []);
+
+  function shortFoodCategoryLabel(category: FoodCategoryOption) {
+    const raw = `${category.value} ${category.label}`.toLowerCase();
+    if (/ทอด|ผัด|fried|stir/.test(raw)) return "ผัดทอด";
+    if (/ขนม|ของหวาน|dessert|snack|bakery/.test(raw)) return "ของทานเล่น";
+    if (/ต้ม|แกง|ซุป|soup|curry/.test(raw)) return "ต้มแกง";
+    if (/นึ่ง|ย่าง|steam|grill/.test(raw)) return "นึ่งและย่าง";
+    if (/ข้าว|เส้น|พาสต้า|rice|noodle|pasta/.test(raw)) return "ข้าวเส้น";
+    if (/ยำ|สลัด|ผัก|salad|vegetable/.test(raw)) return "ยำสลัด";
+    if (/เครื่องดื่ม|drink|juice|กาแฟ/.test(raw)) return "เครื่องดื่ม";
+    if (/เนื้อ|ไก่|หมู|ปลา|meat|chicken|fish/.test(raw)) return "เนื้อสัตว์";
+    if (/อาหารจานเดียว|จานเดียว|single/.test(raw)) return "จานเดียว";
+    if (/อาหารหลัก|จานหลัก|main/.test(raw)) return "จานหลัก";
+    if (/เครื่องเคียง|side/.test(raw)) return "เครื่องเคียง";
+    if (/อื่น|other/.test(raw)) return "อื่นๆ";
+    return /[a-z]/i.test(category.label) ? "อื่นๆ" : category.label.trim();
+  }
+
+  function foodCategorySticker(category: FoodCategoryOption, used: Set<string>) {
+    const raw = `${category.value} ${category.label}`.toLowerCase();
+    const preferred = /ทอด|ผัด|fried|stir/.test(raw) ? "🍳"
+      : /ขนม|ของหวาน|dessert|snack|bakery/.test(raw) ? "🍰"
+      : /ต้ม|แกง|ซุป|soup|curry/.test(raw) ? "🍲"
+      : /ข้าว|เส้น|พาสต้า|rice|noodle|pasta/.test(raw) ? "🍜"
+      : /ยำ|สลัด|ผัก|salad|vegetable/.test(raw) ? "🥗"
+      : /เครื่องดื่ม|drink|juice|กาแฟ/.test(raw) ? "🥤"
+      : /เนื้อ|ไก่|หมู|ปลา|meat|chicken|fish/.test(raw) ? "🍖"
+      : /จานเดียว|single/.test(raw) ? "🍱" : "🍽️";
+    const distinctFallbacks = ["🥟", "🥪", "🧆", "🥘", "🍛", "🧁", "🍙", "🥗", "🍢", "🥐"];
+    const icon = !used.has(preferred) ? preferred : distinctFallbacks.find((item) => !used.has(item)) || "🍴";
+    used.add(icon);
+    return icon;
+  }
+
+  async function openFoodDetail(food: any) {
+    setSelectedFood(food);
+    setFoodDetailTab("nutrition");
+    setShowFoodDetail(true);
+
+    // Saved plan slots contain a compact food snapshot. Fetch the MasterFood
+    // record when that snapshot has no ingredients so the detail tab can show them.
+    const foodId = String(food?._id || food?.food_id || "");
+    if (!foodId || (Array.isArray(food?.ingredients) && food.ingredients.length > 0)) return;
+
+    try {
+      setFoodDetailLoading(true);
+      const response = await axios.get(
+        `${BASE_URL}/api/meal/foods/${encodeURIComponent(foodId)}`,
+        { timeout: 15000 }
+      );
+      const details = response.data?.food || response.data?.data;
+      if (details) setSelectedFood({ ...food, ...details });
+    } catch (error) {
+      console.warn("Could not load menu ingredients:", error);
+    } finally {
+      setFoodDetailLoading(false);
+    }
+  }
+
   function onSearchChange(text: string) {
     setSearchQ(text);
+    const numericSearch = text.trim();
+    const isCalorieSearch = /^\d+$/.test(numericSearch);
+    if (isCalorieSearch) {
+      setKcalFilter(numericSearch);
+    }
     if (timerRef.current) clearTimeout(timerRef.current);
     timerRef.current = setTimeout(() => {
-      loadSafeFoods(text.trim());
+      const targetKcal = Number(kcalFilter);
+      loadSafeFoods(
+        isCalorieSearch ? "" : numericSearch,
+        isCalorieSearch
+          ? Number(numericSearch)
+          : kcalFilter.trim() && Number.isFinite(targetKcal) && targetKcal >= 0
+            ? targetKcal
+            : undefined
+      );
     }, 400);
   }
 
-  function openSwapModal(date: string, idx: number, name: string) {
-    setSelSlot({ date, idx, name });
+  function onKcalFilterChange(text: string) {
+    const numericText = text.replace(/[^\d]/g, "");
+    setKcalFilter(numericText);
+    if (timerRef.current) clearTimeout(timerRef.current);
+    timerRef.current = setTimeout(() => {
+      const targetKcal = Number(numericText);
+      loadSafeFoods(
+        /^\d+$/.test(searchQ.trim()) ? "" : searchQ.trim(),
+        numericText && Number.isFinite(targetKcal) && targetKcal >= 0
+          ? targetKcal
+          : undefined
+      );
+    }, 400);
+  }
+
+  function onFoodCategorySelect(category: FoodCategoryOption | null) {
+    setSelectedFoodCategory(category);
+    setCalorieFilterInfo(null);
+    if (timerRef.current) clearTimeout(timerRef.current);
+    const searchText = searchQ.trim();
+    const isCalorieSearch = /^\d+$/.test(searchText);
+    const targetKcal = isCalorieSearch ? Number(searchText) : Number(kcalFilter);
+    loadSafeFoods(
+      isCalorieSearch ? "" : searchText,
+      targetKcal > 0 || (kcalFilter === "0" && !isCalorieSearch) ? targetKcal : undefined,
+      category
+    );
+  }
+
+  function openSwapModal(date: string, idx: number, name: string, mode: "replace" | "add" = "replace") {
+    setSelSlot({ date, idx, name, mode });
     setSearchQ("");
+    setKcalFilter("");
+    setSelectedFoodCategory(null);
+    setCalorieFilterInfo(null);
+    setSafeFoodsError("");
     setShowSwapModal(true);
-    loadSafeFoods(""); // Load default safe foods
+    loadSafeFoods("", undefined, null); // Load default safe foods
   }
 
   async function handleSwapConfirm(newFood: any) {
@@ -310,7 +486,11 @@ export default function Step2Screen() {
     try {
       await axios.put(
         `${BASE_URL}/api/meal/plans/${planId}/meal`,
-        { slot_idx: selSlot.idx, new_food_id: newFood._id },
+        {
+          date: selSlot.date,
+          slot_index: selSlot.idx,
+          food_id: newFood._id,
+        },
         { timeout: 15000 }
       );
       await loadPlans(); // Reload to get dynamic macros updated
@@ -319,7 +499,74 @@ export default function Step2Screen() {
       setSelSlot(null);
       Alert.alert("สำเร็จ", "เปลี่ยนเมนูอาหารเรียบร้อยแล้ว");
     } catch (e: any) {
-      Alert.alert("เปลี่ยนเมนูไม่สำเร็จ", e?.message || "เกิดข้อผิดพลาด");
+      Alert.alert(
+        "เปลี่ยนเมนูไม่สำเร็จ",
+        e?.response?.data?.message || e?.message || "เกิดข้อผิดพลาด"
+      );
+    }
+  }
+
+  async function handleFoodSelection(newFood: any) {
+    if (!selSlot) {
+      Alert.alert("ไม่สามารถเพิ่มเมนูได้", "กรุณาเลือกมื้ออาหารก่อน");
+      return;
+    }
+    if (selSlot.mode !== "add") {
+      await handleSwapConfirm(newFood);
+      return;
+    }
+    const foodId = newFood?._id || newFood?.food_id;
+    if (!selectedPlan || !foodId || savingFoodSelection) {
+      if (!foodId) Alert.alert("ไม่สามารถเพิ่มเมนูได้", "ไม่พบรหัสเมนูอาหาร");
+      return;
+    }
+
+    setSavingFoodSelection(true);
+    try {
+      const response = await axios.post(
+        `${BASE_URL}/api/meal/plans/${planId}/addon`,
+        { date: selSlot.date, slot_index: selSlot.idx, food_id: foodId },
+        { timeout: 15000 }
+      );
+      const updatedPlan = response.data?.updated_plan;
+      if (!response.data?.success || !updatedPlan) {
+        throw new Error(response.data?.message || "เซิร์ฟเวอร์ไม่ได้บันทึกเมนู");
+      }
+      setPlans((previous) => {
+        const exists = previous.some((plan) => plan.date === updatedPlan.date);
+        return exists
+          ? previous.map((plan) => plan.date === updatedPlan.date ? updatedPlan : plan)
+          : [...previous, updatedPlan].sort((a, b) => a.date.localeCompare(b.date));
+      });
+      setShowSwapModal(false);
+      setShowFoodDetail(false);
+      setSelSlot(null);
+      Alert.alert("เพิ่มเมนูแล้ว", `เพิ่ม ${getFoodName(newFood)} ในมื้อนี้แล้ว`);
+    } catch (e: any) {
+      Alert.alert("เพิ่มเมนูไม่สำเร็จ", e?.response?.data?.message || e?.message || "เกิดข้อผิดพลาด");
+    } finally {
+      setSavingFoodSelection(false);
+    }
+  }
+
+  async function handleDeleteAddon(date: string, slotIndex: number, addon: Food) {
+    const foodId = addon.food_id || addon._id;
+    if (!foodId || savingFoodSelection) return;
+    setSavingFoodSelection(true);
+    try {
+      const response = await axios.delete(
+        `${BASE_URL}/api/meal/plans/${planId}/addon`,
+        { data: { date, slot_index: slotIndex, food_id: foodId }, timeout: 15000 }
+      );
+      const updatedPlan = response.data?.updated_plan;
+      if (!response.data?.success || !updatedPlan) {
+        throw new Error(response.data?.message || "เซิร์ฟเวอร์ลบเมนูไม่สำเร็จ");
+      }
+      setPlans((previous) => previous.map((plan) => plan.date === updatedPlan.date ? updatedPlan : plan));
+    } catch (e: any) {
+      Alert.alert("ลบเมนูไม่สำเร็จ", e?.response?.data?.message || e?.message || "เกิดข้อผิดพลาด");
+    } finally {
+      setSavingFoodSelection(false);
     }
   }
 
@@ -330,14 +577,23 @@ export default function Step2Screen() {
     router.replace({ pathname: "/(tabs)/plan", params: { refresh: Date.now().toString(), plan_id: planId } });
   }
 
-  // ─── Calculate Progress ───
-  // Use plan's daily_target_summary if available, otherwise use user profile targets (SSOT)
-  const targetKcal = selectedPlan?.daily_target_summary?.kcal ?? userTargets.kcal ?? 0;
-  // Calculate planned Kcal from slots (since they are not eaten yet)
-  const plannedKcal = selectedPlan?.slots.reduce((sum, slot) => sum + (slot.main_food ? getNutrition(slot.main_food).kcal : 0), 0) ?? 0;
-  const plannedProtein = selectedPlan?.slots.reduce((sum, slot) => sum + (slot.main_food ? getNutrition(slot.main_food).protein : 0), 0) ?? 0;
-  const plannedCarbs = selectedPlan?.slots.reduce((sum, slot) => sum + (slot.main_food ? getNutrition(slot.main_food).carbs : 0), 0) ?? 0;
-  const plannedFat = selectedPlan?.slots.reduce((sum, slot) => sum + (slot.main_food ? getNutrition(slot.main_food).fat : 0), 0) ?? 0;
+  // ─── Calculate planned energy for the selected day ───
+  const targetKcal = selectedPlan?.daily_target_summary?.kcal ?? 0;
+  const plannedTotals = selectedPlan?.slots.reduce((totals, slot) => {
+    const foods = [...(slot.main_food ? [slot.main_food] : []), ...(slot.addons || [])];
+    for (const item of foods) {
+      const nutrition = getNutrition(item);
+      totals.kcal += nutrition.kcal;
+      totals.protein += nutrition.protein;
+      totals.carbs += nutrition.carbs;
+      totals.fat += nutrition.fat;
+    }
+    return totals;
+  }, { kcal: 0, protein: 0, carbs: 0, fat: 0 });
+  const plannedKcal = plannedTotals?.kcal ?? 0;
+  const plannedProtein = plannedTotals?.protein ?? 0;
+  const plannedCarbs = plannedTotals?.carbs ?? 0;
+  const plannedFat = plannedTotals?.fat ?? 0;
 
   // ====================================================
   // Loading State
@@ -405,20 +661,20 @@ export default function Step2Screen() {
               <View style={[ st.progressFill, { width: targetKcal > 0 ? `${Math.min(100, (plannedKcal / targetKcal) * 100)}%` : "0%", backgroundColor: plannedKcal > targetKcal ? "#FF3B30" : ORANGE } ]} />
             </View>
             <Text style={{ marginTop: 6, fontSize: 14, color: plannedKcal > targetKcal ? "#FF3B30" : "#777", textAlign: "right", fontWeight: "600" }}>
-              จัดแล้ว {plannedKcal} / {targetKcal} kcal
+              ตามแผนอาหารประมาณ {Math.round(plannedKcal)} / {Math.round(targetKcal)} kcal
             </Text>
           </View>
 
           <View style={{ flexDirection: "row", marginTop: 16 }}>
             {[
-              { label: "Protein", val: plannedProtein, target: selectedPlan?.daily_target_summary?.protein_g ?? userTargets.protein_g ?? 0, color: "#3B82F6" },
-              { label: "Carbs", val: plannedCarbs, target: selectedPlan?.daily_target_summary?.carb_g ?? userTargets.carb_g ?? 0, color: "#F59E0B" },
-              { label: "Fat", val: plannedFat, target: selectedPlan?.daily_target_summary?.fat_g ?? userTargets.fat_g ?? 0, color: "#EF4444" },
+              { label: "Protein", val: plannedProtein, target: selectedPlan?.daily_target_summary?.protein_g ?? 0, color: "#3B82F6" },
+              { label: "Carbs", val: plannedCarbs, target: selectedPlan?.daily_target_summary?.carb_g ?? 0, color: "#F59E0B" },
+              { label: "Fat", val: plannedFat, target: selectedPlan?.daily_target_summary?.fat_g ?? 0, color: "#EF4444" },
             ].map((macro) => (
               <View key={macro.label} style={{ flex: 1, alignItems: "center" }}>
                 <Text style={{ fontSize: 13, color: "#999", fontWeight: "500" }}>{macro.label}</Text>
                 <Text style={{ fontSize: 17, fontWeight: "bold", color: macro.color, marginTop: 4 }}>
-                  {macro.val} <Text style={{ fontSize: 12, color: "#999" }}>/ {macro.target}g</Text>
+                  {Math.round(macro.val)} <Text style={{ fontSize: 12, color: "#999" }}>/ {Math.round(macro.target)}g</Text>
                 </Text>
               </View>
             ))}
@@ -437,6 +693,15 @@ export default function Step2Screen() {
           selectedPlan.slots.map((slot, idx) => {
             const hasFood = !!slot.main_food;
             const food: any = slot.main_food;
+            const mealFoods = [...(slot.main_food ? [slot.main_food] : []), ...(slot.addons || [])];
+            const mealNutrition = mealFoods.reduce((totals, item) => {
+              const nutrition = getNutrition(item);
+              totals.kcal += nutrition.kcal;
+              totals.protein += nutrition.protein;
+              totals.carbs += nutrition.carbs;
+              totals.fat += nutrition.fat;
+              return totals;
+            }, { kcal: 0, protein: 0, carbs: 0, fat: 0 });
 
             return (
               <View key={idx} style={st.mealCard}>
@@ -446,7 +711,7 @@ export default function Step2Screen() {
                   {/* Food Info Area */}
                   {hasFood ? (
                     <TouchableOpacity
-                      onPress={() => { setSelectedFood(food); setShowFoodDetail(true); }}
+                      onPress={() => { void openFoodDetail(food); }}
                       style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 12 }}
                       activeOpacity={0.7}
                     >
@@ -457,7 +722,7 @@ export default function Step2Screen() {
                           {getFoodName(food)}
                         </Text>
                         <Text style={{ fontSize: 14, color: ORANGE, fontWeight: "bold", marginTop: 4 }}>
-                          {getNutrition(food).kcal} kcal
+                          ประมาณ {getNutrition(food).kcal} kcal
                         </Text>
                       </View>
                     </TouchableOpacity>
@@ -476,23 +741,49 @@ export default function Step2Screen() {
                   )}
                 </View>
 
+                {(slot.addons || []).map((addon, addonIndex) => (
+                  <View
+                    key={`${addon.food_id || addon._id || addon.name}-${addonIndex}`}
+                    style={{ flexDirection: "row", alignItems: "center", marginTop: 10, marginLeft: 32, padding: 10, backgroundColor: "#FFF9ED", borderRadius: 10 }}
+                  >
+                    <TouchableOpacity onPress={() => { void openFoodDetail(addon); }} style={{ flex: 1, flexDirection: "row", alignItems: "center" }} activeOpacity={0.7}>
+                      <FoodImage food={addon} size={52} />
+                      <View style={{ flex: 1, marginLeft: 10 }}>
+                        <Text style={{ color: "#333", fontWeight: "700" }} numberOfLines={2}>{getFoodName(addon)}</Text>
+                        <Text style={{ color: ORANGE, fontWeight: "700", marginTop: 3 }}>ประมาณ {getNutrition(addon).kcal} kcal</Text>
+                      </View>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      onPress={() => { void handleDeleteAddon(selectedPlan.date, idx, addon); }}
+                      disabled={savingFoodSelection}
+                      accessibilityLabel={`ลบ${getFoodName(addon)}ออกจากมื้อนี้`}
+                      style={{ padding: 8, marginLeft: 4 }}
+                    >
+                      <Ionicons name="trash-outline" size={20} color="#D64545" />
+                    </TouchableOpacity>
+                  </View>
+                ))}
+
                 {/* Macro Pills & Action Row */}
                 <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginTop: 14 }}>
-                  {hasFood ? (
+                  {mealFoods.length > 0 ? (
                     <View style={{ flexDirection: "row", gap: 6 }}>
-                      <View style={st.macroPill}><Text style={st.macroPillText}>P {getNutrition(food).protein}g</Text></View>
-                      <View style={st.macroPill}><Text style={st.macroPillText}>C {getNutrition(food).carbs}g</Text></View>
-                      <View style={st.macroPill}><Text style={st.macroPillText}>F {getNutrition(food).fat}g</Text></View>
+                      <View style={st.macroPill}><Text style={st.macroPillText}>P {Math.round(mealNutrition.protein)}g</Text></View>
+                      <View style={st.macroPill}><Text style={st.macroPillText}>C {Math.round(mealNutrition.carbs)}g</Text></View>
+                      <View style={st.macroPill}><Text style={st.macroPillText}>F {Math.round(mealNutrition.fat)}g</Text></View>
                     </View>
                   ) : <View />}
 
-                  <TouchableOpacity
-                    style={st.actionBtn}
-                    onPress={() => openSwapModal(selectedPlan.date, idx, slot.slot_name)}
-                  >
-                    <Ionicons name="search-outline" size={16} color={ORANGE} />
-                    <Text style={{ fontSize: 13, color: ORANGE, fontWeight: "bold" }}>{hasFood ? "เปลี่ยนเมนู" : "ค้นหาเมนูเอง"}</Text>
-                  </TouchableOpacity>
+                  <View style={{ flexDirection: "row", gap: 8 }}>
+                    <TouchableOpacity style={st.actionBtn} onPress={() => openSwapModal(selectedPlan.date, idx, slot.slot_name, "replace")}>
+                      <Ionicons name="search-outline" size={16} color={ORANGE} />
+                      <Text style={{ fontSize: 12, color: ORANGE, fontWeight: "bold" }}>{hasFood ? "เปลี่ยนเมนู" : "เลือกเมนู"}</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity style={st.actionBtn} onPress={() => openSwapModal(selectedPlan.date, idx, slot.slot_name, "add")}>
+                      <Ionicons name="add-outline" size={18} color={ORANGE} />
+                      <Text style={{ fontSize: 12, color: ORANGE, fontWeight: "bold" }}>เพิ่มเมนู</Text>
+                    </TouchableOpacity>
+                  </View>
                 </View>
               </View>
             );
@@ -522,7 +813,7 @@ export default function Step2Screen() {
         <SafeAreaView style={{ flex: 1, backgroundColor: "#fff" }}>
           <View style={st.modalHeader}>
             <TouchableOpacity onPress={() => setShowSwapModal(false)}><Ionicons name="close" size={28} color="#333" /></TouchableOpacity>
-            <Text style={{ fontSize: 18, fontWeight: "bold" }}>เปลี่ยน {selSlot?.name}</Text>
+            <Text style={{ fontSize: 18, fontWeight: "bold" }}>{selSlot?.mode === "add" ? `เพิ่มเมนูใน ${selSlot?.name}` : `เปลี่ยน ${selSlot?.name}`}</Text>
             <View style={{ width: 28 }} />
           </View>
 
@@ -530,7 +821,7 @@ export default function Step2Screen() {
             <Ionicons name="search-outline" size={20} color="#999" />
             <TextInput
               style={{ flex: 1, fontSize: 15, color: "#333", marginLeft: 8 }}
-              placeholder="ค้นหาเมนูอาหารปลอดภัย..."
+              placeholder="ค้นหาเมนู หรือพิมพ์แคลอรี่ เช่น 100"
               value={searchQ}
               onChangeText={onSearchChange}
               autoFocus
@@ -540,7 +831,82 @@ export default function Step2Screen() {
             )}
           </View>
 
+          <View style={{ marginHorizontal: 16, marginTop: -6, marginBottom: 12 }}>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+              <Text style={{ color: "#666", fontSize: 13, fontWeight: "600" }}>กรองแคลอรี่</Text>
+              <TextInput
+                style={{
+                  width: 100,
+                  height: 40,
+                  borderRadius: 10,
+                  borderWidth: 1,
+                  borderColor: "#e5e5e5",
+                  paddingHorizontal: 10,
+                  color: "#333",
+                  backgroundColor: "#fff",
+                }}
+                placeholder="เช่น 100"
+                value={kcalFilter}
+                onChangeText={onKcalFilterChange}
+                keyboardType="number-pad"
+                accessibilityLabel="กรองเมนูตามแคลอรี่"
+              />
+              <Text style={{ color: "#888", fontSize: 12 }}>kcal</Text>
+            </View>
+            <Text style={{ color: "#888", fontSize: 12, marginTop: 5 }}>
+              {kcalFilter
+                ? `แสดงเมนูใกล้เคียง ±50 kcal จาก ${kcalFilter} kcal`
+                : "ระบุแคลอรี่เพื่อค้นหาเมนูที่ใกล้เคียง"}
+            </Text>
+          </View>
+
+          <View style={{ zIndex: 5, elevation: 5, backgroundColor: "#fff", borderTopWidth: 1, borderBottomWidth: 1, borderColor: "#eee", paddingTop: 9, paddingBottom: 5, marginBottom: 8 }}>
+            <Text style={{ marginHorizontal: 16, marginBottom: 7, color: "#777", fontSize: 12, fontWeight: "700" }}>เลือกหมวดอาหาร</Text>
+            <ScrollView
+              horizontal
+              nestedScrollEnabled
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 6, gap: 10, alignItems: "center" }}
+            >
+              {(() => {
+                const usedIcons = new Set<string>(["🍽️"]);
+                return [null, ...foodCategories].map((category) => {
+                const key = category ? `${category.field}:${category.value}` : "";
+                const activeKey = selectedFoodCategory ? `${selectedFoodCategory.field}:${selectedFoodCategory.value}` : "";
+                const active = activeKey === key;
+                const label = category ? shortFoodCategoryLabel(category) : "ทั้งหมด";
+                const icon = category ? foodCategorySticker(category, usedIcons) : "🍽️";
+                return (
+                  <TouchableOpacity
+                    key={key || "all-categories"}
+                    onPress={() => onFoodCategorySelect(category)}
+                    accessibilityRole="button"
+                    accessibilityLabel={label}
+                    style={{ width: 76, minHeight: 68, flexShrink: 0, alignItems: "center", justifyContent: "center", paddingVertical: 5, paddingHorizontal: 3, borderRadius: 12, backgroundColor: active ? "#FFF1D6" : "#F7F7F7", borderWidth: active ? 1.5 : 1, borderColor: active ? ORANGE : "#eee" }}
+                  >
+                    <Text style={{ fontSize: 20 }}>{icon}</Text>
+                    <Text numberOfLines={2} style={{ width: "100%", textAlign: "center", fontSize: 9, fontWeight: active ? "800" : "600", color: active ? "#9A5B00" : "#666", marginTop: 2 }}>
+                      {label}
+                    </Text>
+                  </TouchableOpacity>
+                );
+                });
+              })()}
+            </ScrollView>
+          </View>
+
+          {calorieFilterInfo && !calorieFilterInfo.has_matches && safeFoods.length > 0 && (
+            <Text style={{ color: "#8a5a00", fontSize: 13, marginHorizontal: 16, marginBottom: 8 }}>
+              ไม่พบเมนูในช่วง {calorieFilterInfo.target_kcal - calorieFilterInfo.tolerance}–{calorieFilterInfo.target_kcal + calorieFilterInfo.tolerance} kcal จึงแสดงเมนูที่ใกล้เคียงที่สุด
+            </Text>
+          )}
+
           {searching && <ActivityIndicator size="small" color={ORANGE} style={{ marginTop: 20 }} />}
+          {!!safeFoodsError && !searching && (
+            <Text style={{ color: "#B42318", fontSize: 13, textAlign: "center", marginHorizontal: 16, marginBottom: 8 }}>
+              {safeFoodsError}
+            </Text>
+          )}
 
           <FlatList
             data={safeFoods}
@@ -550,9 +916,15 @@ export default function Step2Screen() {
               !searching ? (
                 <View style={st.emptyContainer}>
                   <Ionicons name="shield-checkmark-outline" size={50} color="#ccc" />
-                  <Text style={[st.emptyText, { marginTop: 12 }]}>ไม่พบเมนูที่ตรงเงื่อนไข</Text>
+                  <Text style={[st.emptyText, { marginTop: 12 }]}>
+                    {calorieFilterInfo && !calorieFilterInfo.has_matches
+                      ? "ไม่พบเมนูที่ใกล้เคียงกับแคลอรี่ที่เลือก"
+                      : "ไม่พบเมนูที่ตรงเงื่อนไข"}
+                  </Text>
                   <Text style={{ color: "#999", fontSize: 13, marginTop: 4, textAlign: "center" }}>
-                    ระบบกรองเฉพาะเมนูที่ปลอดภัยต่ออาการแพ้ของคุณเท่านั้น
+                    {activeAllergyLabels.length
+                      ? `กรองเมนูที่มี ${activeAllergyLabels.join(", ")} ตามข้อมูลแพ้ของคุณแล้ว`
+                      : "ยังไม่ได้ระบุอาการแพ้ ระบบจึงไม่กรองเมนูด้วยข้อมูลการแพ้"}
                   </Text>
                 </View>
               ) : null
@@ -560,11 +932,11 @@ export default function Step2Screen() {
             renderItem={({ item }) => {
               const nutrition = getNutrition(item);
               return (
-                <TouchableOpacity style={st.foodListItem} onPress={() => { setSelectedFood(item); setShowFoodDetail(true); }}>
+                <TouchableOpacity style={st.foodListItem} onPress={() => { void openFoodDetail(item); }}>
                   <FoodImage food={item} size={60} />
                   <View style={{ flex: 1 }}>
                     <Text style={{ fontSize: 16, fontWeight: "bold", color: "#333" }} numberOfLines={1}>{getFoodName(item)}</Text>
-                    <Text style={{ fontSize: 14, color: ORANGE, fontWeight: "bold", marginTop: 4 }}>{nutrition.kcal} kcal</Text>
+                    <Text style={{ fontSize: 14, color: ORANGE, fontWeight: "bold", marginTop: 4 }}>ประมาณ {nutrition.kcal} kcal</Text>
                   </View>
                   <Ionicons name="chevron-forward" size={20} color="#ccc" />
                 </TouchableOpacity>
@@ -574,51 +946,87 @@ export default function Step2Screen() {
         </SafeAreaView>
       </Modal>
 
-      {/* =====================================================
-          FOOD DETAIL MODAL (Exact from plan.tsx)
-      ===================================================== */}
+      {/* Food detail follows the nutrition / ingredients layout used by scan results. */}
       <Modal visible={showFoodDetail} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setShowFoodDetail(false)}>
         <SafeAreaView style={{ flex: 1, backgroundColor: "#fff" }}>
           <View style={st.modalHeader}>
             <TouchableOpacity onPress={() => setShowFoodDetail(false)}><Ionicons name="close" size={28} color="#333" /></TouchableOpacity>
-            <Text style={{ fontSize: 18, fontWeight: "bold" }}>รายละเอียดเมนู</Text>
+            <Text style={{ fontSize: 18, fontWeight: "bold" }}>รายละเอียดอาหาร</Text>
             <View style={{ width: 28 }} />
           </View>
           <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 40 }}>
             {selectedFood && (
               <>
-                <View style={{ width: "100%", alignItems: "center", marginBottom: 20 }}>
-                  <FoodImage food={selectedFood} size={220} />
+                <View style={{ width: "100%", alignItems: "center", marginBottom: 16 }}>
+                  <FoodImage food={selectedFood} size={250} />
                 </View>
-                <Text style={{ fontSize: 24, fontWeight: "bold", color: "#222" }}>{getFoodName(selectedFood)}</Text>
-                
-                <Text style={st.sectionTitle}>สารอาหารหลัก</Text>
-                <View style={st.nutritionGrid}>
-                  <View style={st.nutritionBox}>
-                    <Text style={st.nutritionLabel}>พลังงาน</Text>
-                    <Text style={[st.nutritionValue, { color: ORANGE }]}>{getNutrition(selectedFood).kcal}</Text>
-                    <Text style={st.nutritionUnit}>kcal</Text>
-                  </View>
-                  <View style={st.nutritionBox}>
-                    <Text style={st.nutritionLabel}>โปรตีน</Text>
-                    <Text style={[st.nutritionValue, { color: "#3B82F6" }]}>{getNutrition(selectedFood).protein}</Text>
-                    <Text style={st.nutritionUnit}>g</Text>
-                  </View>
-                  <View style={st.nutritionBox}>
-                    <Text style={st.nutritionLabel}>คาร์บ</Text>
-                    <Text style={[st.nutritionValue, { color: "#F59E0B" }]}>{getNutrition(selectedFood).carbs}</Text>
-                    <Text style={st.nutritionUnit}>g</Text>
-                  </View>
-                  <View style={st.nutritionBox}>
-                    <Text style={st.nutritionLabel}>ไขมัน</Text>
-                    <Text style={[st.nutritionValue, { color: "#EF4444" }]}>{getNutrition(selectedFood).fat}</Text>
-                    <Text style={st.nutritionUnit}>g</Text>
-                  </View>
+                <Text style={{ fontSize: 24, fontWeight: "900", color: "#222" }}>{getFoodName(selectedFood)}</Text>
+                {!!selectedFood.name_en && <Text style={{ color: "#888", marginTop: 4 }}>{selectedFood.name_en}</Text>}
+
+                <View style={{ flexDirection: "row", marginTop: 16, borderWidth: 1, borderColor: "#222", borderRadius: 10, overflow: "hidden" }}>
+                  {([{ key: "nutrition", label: "โภชนาการ" }, { key: "ingredients", label: "ส่วนผสม" }] as const).map((tab) => (
+                    <TouchableOpacity
+                      key={tab.key}
+                      onPress={() => setFoodDetailTab(tab.key)}
+                      style={{ flex: 1, paddingVertical: 13, alignItems: "center", backgroundColor: foodDetailTab === tab.key ? ORANGE : "#fff" }}
+                    >
+                      <Text style={{ fontSize: 16, fontWeight: "800", color: foodDetailTab === tab.key ? "#fff" : "#333" }}>{tab.label}</Text>
+                    </TouchableOpacity>
+                  ))}
                 </View>
 
-                <TouchableOpacity style={st.replaceDetailBtn} onPress={() => handleSwapConfirm(selectedFood)}>
-                  <Ionicons name="checkmark-circle" size={22} color="#fff" />
-                  <Text style={{ color: "#fff", fontSize: 16, fontWeight: "bold", marginLeft: 8 }}>เลือกเมนูนี้</Text>
+                {foodDetailTab === "nutrition" ? (
+                  <View style={{ marginTop: 16 }}>
+                    <View style={{ backgroundColor: "#FFF8EA", borderRadius: 14, padding: 16, alignItems: "center" }}>
+                      <Text style={{ fontSize: 15, color: "#777", fontWeight: "700" }}>พลังงานต่อหนึ่งหน่วยบริโภค (100 กรัม)</Text>
+                      <Text style={{ fontSize: 32, color: ORANGE, fontWeight: "900", marginTop: 4 }}>ประมาณ {Math.round(getNutrition(selectedFood).kcal)} kcal</Text>
+                      <Text style={{ color: "#777", marginTop: 2 }}>
+                        {selectedFood.portion_reference?.unit_label ||
+                          `${selectedFood.portion_reference?.total_weight_g || selectedFood.portion?.gram || 100} กรัม`}
+                      </Text>
+                    </View>
+                    <Text style={st.sectionTitle}>สารอาหารหลัก</Text>
+                    {([
+                      { label: "โปรตีน", value: getNutrition(selectedFood).protein, icon: "fitness-outline", color: "#E53935", unit: "g" },
+                      { label: "คาร์บ", value: getNutrition(selectedFood).carbs, icon: "water-outline", color: "#1E88E5", unit: "g" },
+                      { label: "ไขมัน", value: getNutrition(selectedFood).fat, icon: "nutrition-outline", color: "#FBC02D", unit: "g" },
+                      { label: "ใยอาหาร", value: getNutrition(selectedFood).fiber, icon: "leaf-outline", color: "#22A06B", unit: "g" },
+                      { label: "โซเดียม", value: getNutrition(selectedFood).sodium, icon: "flask-outline", color: "#8B5CF6", unit: "mg" },
+                    ] as const).map((item) => (
+                      <View key={item.label} style={{ minHeight: 56, flexDirection: "row", alignItems: "center", justifyContent: "space-between", borderBottomWidth: 1, borderBottomColor: "#eee" }}>
+                        <View style={{ flexDirection: "row", alignItems: "center" }}>
+                          <View style={{ width: 38, height: 38, borderRadius: 19, backgroundColor: "#FFF7E6", alignItems: "center", justifyContent: "center", marginRight: 12 }}>
+                            <Ionicons name={item.icon as any} size={20} color={item.color} />
+                          </View>
+                          <Text style={{ fontSize: 15, color: "#444", fontWeight: "600" }}>{item.label}</Text>
+                        </View>
+                        <Text style={{ fontSize: 15, color: "#333", fontWeight: "700" }}>{Math.round(item.value)} {item.unit}</Text>
+                      </View>
+                    ))}
+                  </View>
+                ) : (
+                  <View style={{ marginTop: 16 }}>
+                    <Text style={st.sectionTitle}>ส่วนผสม</Text>
+                    {foodDetailLoading ? (
+                      <ActivityIndicator size="small" color={ORANGE} style={{ marginTop: 24 }} />
+                    ) : selectedFood.ingredients?.length ? selectedFood.ingredients.map((ingredient: any, index: number) => (
+                      <View key={`${ingredient.ingredient_id || ingredient.name || "ingredient"}-${index}`} style={{ minHeight: 54, flexDirection: "row", alignItems: "center", borderBottomWidth: 1, borderBottomColor: "#eee" }}>
+                        <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: ORANGE, marginRight: 12 }} />
+                        <Text style={{ flex: 1, fontSize: 15, color: "#333" }}>{ingredient.name || ingredient.name_snap || "วัตถุดิบ"}</Text>
+                        {(ingredient.qty || ingredient.weight_g) ? <Text style={{ color: "#777" }}>{ingredient.qty || ingredient.weight_g} {ingredient.unit || (ingredient.weight_g ? "g" : "")}</Text> : null}
+                      </View>
+                    )) : (
+                      <View style={{ paddingVertical: 32, alignItems: "center", backgroundColor: "#fafafa", borderRadius: 14 }}>
+                        <Ionicons name="restaurant-outline" size={40} color="#bbb" />
+                        <Text style={{ color: "#999", marginTop: 8 }}>ไม่พบข้อมูลส่วนผสม</Text>
+                      </View>
+                    )}
+                  </View>
+                )}
+
+                <TouchableOpacity style={[st.replaceDetailBtn, { marginTop: 20, opacity: savingFoodSelection ? 0.65 : 1 }]} onPress={() => handleFoodSelection(selectedFood)} disabled={savingFoodSelection}>
+                  {savingFoodSelection ? <ActivityIndicator color="#fff" /> : <Ionicons name="checkmark-circle" size={22} color="#fff" />}
+                  <Text style={{ color: "#fff", fontSize: 16, fontWeight: "bold", marginLeft: 8 }}>{savingFoodSelection ? "กำลังเพิ่มเมนู..." : selSlot?.mode === "add" ? "เพิ่มเมนูนี้" : "เลือกเมนูนี้"}</Text>
                 </TouchableOpacity>
               </>
             )}

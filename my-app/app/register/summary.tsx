@@ -12,6 +12,13 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { router } from "expo-router";
 import { useRegister } from "../../context/register-context";
 import { registerUserFromForm } from "../../services/auth";
+import { getActivityFactor } from "../../utils/activityLevels";
+import { calculateTargetCalories } from "../../utils/calorieTargets";
+
+const API_BASE_URL =
+  process.env.EXPO_PUBLIC_API_URL ||
+  process.env.EXPO_PUBLIC_API_BASE_URL ||
+  "http://localhost:3000";
 
 type BmiStatus = {
   label: string;
@@ -90,7 +97,8 @@ export default function RegisterSummaryScreen() {
   const targetCalories = useMemo(() => {
     if (!weight || !heightCm || !age) return 0;
 
-    const genderFactor = form.gender === "หญิง" ? -161 : 5;
+    const genderFactor =
+      form.gender === "ชาย" || form.gender === "male" ? 5 : -161;
 
     const bmr =
       10 * weight +
@@ -98,35 +106,8 @@ export default function RegisterSummaryScreen() {
       5 * age +
       genderFactor;
 
-    let activityMultiplier = 1.2;
-
-    if (form.activityLevel === "light") {
-      activityMultiplier = 1.2;
-    }
-
-    if (form.activityLevel === "moderate") {
-      activityMultiplier = 1.375;
-    }
-
-    if (form.activityLevel === "active") {
-      activityMultiplier = 1.55;
-    }
-
-    if (form.activityLevel === "very_active") {
-      activityMultiplier = 1.725;
-    }
-
-    let tdee = bmr * activityMultiplier;
-
-    if (form.goalType === "lose_weight") {
-      tdee -= 300;
-    }
-
-    if (form.goalType === "gain_weight") {
-      tdee += 300;
-    }
-
-    return Math.round(tdee);
+    const tdee = bmr * getActivityFactor(form.activityLevel);
+    return calculateTargetCalories(tdee, form.goalType);
   }, [
     weight,
     heightCm,
@@ -182,8 +163,58 @@ export default function RegisterSummaryScreen() {
     try {
       setSubmitting(true);
 
-      // สมัครสมาชิก
-      const response = await registerUserFromForm(form);
+      const storedRaw = await AsyncStorage.getItem("currentUser");
+      const storedUser = storedRaw ? JSON.parse(storedRaw) : null;
+      const isSocialOnboarding = Boolean(
+        storedUser?.user_id &&
+          storedUser?.auth_provider &&
+          storedUser.auth_provider !== "local" &&
+          !storedUser.onboarding_completed
+      );
+
+      let response: any;
+
+      if (isSocialOnboarding) {
+        const f = form as any;
+        const socialPayload = {
+          user_id: storedUser.user_id,
+          auth_provider: storedUser.auth_provider,
+          provider_id: storedUser.provider_id || "",
+          avatar_url: storedUser.avatar_url || "",
+          username: f.username || f.name || storedUser.username || "",
+          email: (f.email || storedUser.email || "").trim().toLowerCase(),
+          password: "",
+          gender: f.gender,
+          date_of_birth: f.dateOfBirth || f.date_of_birth,
+          height_cm: Number(f.heightCm || f.height_cm),
+          weight_kg: Number(f.weightKg || f.weight_kg),
+          primary_goal: f.goalType || f.primary_goal,
+          target_weight_kg: f.targetWeightKg ?? f.target_weight_kg ?? null,
+          duration_weeks: f.durationWeeks ?? f.duration_weeks ?? null,
+          activity_level: f.activityLevel || f.activity_level,
+          protein_target_g:
+            proteinTarget || Number(f.recommendedProteinG || f.protein_target_g || 140),
+          allergies: f.allergies || { veg: [], condiment: [], meat: [], other: [] },
+          allergies_v2: f.allergies_v2 || f.allergiesV2 || [],
+          disliked_foods: f.dislikedFoods || f.disliked_foods || { veg: [], condiment: [], meat: [], other: [] },
+          interested_cuisines: f.interestedCuisines || f.interested_cuisines || [],
+          meals_per_day: Array.isArray(f.mealTimes) ? f.mealTimes.length : (f.mealsPerDay || 3),
+          meal_schedules: Array.isArray(f.mealTimes) ? f.mealTimes : (f.mealSchedules || []),
+        };
+
+        const res = await fetch(`${API_BASE_URL}/api/auth/register`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(socialPayload),
+        });
+        response = await res.json();
+        if (!res.ok) {
+          throw new Error(response?.message || "สมัครสมาชิกไม่สำเร็จ");
+        }
+      } else {
+        // สมัครสมาชิกปกติ
+        response = await registerUserFromForm(form);
+      }
 
       console.log(
         "สมัครสมาชิกสำเร็จ:",
@@ -202,6 +233,15 @@ export default function RegisterSummaryScreen() {
         "currentUser",
         JSON.stringify(response.user)
       );
+      if (response.user?.user_id) {
+        await AsyncStorage.setItem("user_id", String(response.user.user_id));
+      }
+      if (response.token || response.auth_token) {
+        await AsyncStorage.setItem(
+          "authToken",
+          String(response.token || response.auth_token)
+        );
+      }
 
       console.log(
         "✅ บันทึก currentUser สำเร็จ"
@@ -220,7 +260,7 @@ export default function RegisterSummaryScreen() {
       // ==================================================
 
       router.replace(
-        "/create-plan/step1"
+        "/create-plan/water-target"
       );
 
     } catch (error: any) {
@@ -302,6 +342,10 @@ export default function RegisterSummaryScreen() {
             </Text>
           </View>
         </View>
+
+        <Text style={styles.targetDisclaimer}>
+          เป้าหมายสารอาหารที่แนะนำให้ได้รับต่อวัน
+        </Text>
 
         <View style={styles.statusRow}>
           <View
@@ -437,7 +481,7 @@ export default function RegisterSummaryScreen() {
                 styles.startButtonText
               }
             >
-              เริ่มต้นแผนการกินของคุณ
+              ตั้งเป้าหมายและเริ่มสร้างแผน
             </Text>
 
             <Text style={styles.startArrow}>
@@ -499,6 +543,15 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     justifyContent: "space-between",
     marginBottom: 26,
+  },
+
+  targetDisclaimer: {
+    color: "#676767",
+    fontSize: 12,
+    fontFamily: "NotoSansThai",
+    textAlign: "center",
+    marginTop: -16,
+    marginBottom: 16,
   },
 
   statItem: {

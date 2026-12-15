@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import {
   View,
   TextInput,
@@ -10,21 +10,173 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { router } from "expo-router";
-import { Ionicons } from "@expo/vector-icons";
+import { Ionicons, FontAwesome5 } from "@expo/vector-icons";
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import * as WebBrowser from "expo-web-browser";
+import { makeRedirectUri, useAuthRequest } from "expo-auth-session";
 import { ThemedText } from "../components/themed-text";
 import { loginUser } from "../services/auth";
-import { styles, ROW_COLOR_2 } from "../style/login.styles";
+import styles, { ORANGE } from "../style/login.styles";
 
+WebBrowser.maybeCompleteAuthSession();
+
+const API_BASE_URL =
+  process.env.EXPO_PUBLIC_API_URL || "http://localhost:3000";
+
+const googleDiscovery = {
+  authorizationEndpoint: "https://accounts.google.com/o/oauth2/v2/auth",
+  tokenEndpoint: "https://oauth2.googleapis.com/token",
+};
+
+const lineDiscovery = {
+  authorizationEndpoint: "https://access.line.me/oauth2/v2.1/authorize",
+  tokenEndpoint: "https://api.line.me/oauth2/v2.1/token",
+};
+
+const discordDiscovery = {
+  authorizationEndpoint: "https://discord.com/api/oauth2/authorize",
+  tokenEndpoint: "https://discord.com/api/oauth2/token",
+};
+
+const githubDiscovery = {
+  authorizationEndpoint: "https://github.com/login/oauth/authorize",
+  tokenEndpoint: "https://github.com/login/oauth/access_token",
+};
 
 export default function LoginScreen() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [socialLoading, setSocialLoading] = useState<string | null>(null);
   const [emailError, setEmailError] = useState("");
   const [passwordError, setPasswordError] = useState("");
   const [loginError, setLoginError] = useState("");
+
+  const redirectUri = makeRedirectUri();
+
+  // 1. Google Auth Request
+  const [googleReq, googleRes, promptGoogle] = useAuthRequest(
+    {
+      clientId: process.env.EXPO_PUBLIC_GOOGLE_CLIENT_ID || "",
+      scopes: ["openid", "profile", "email"],
+      redirectUri,
+    },
+    googleDiscovery
+  );
+
+  // 2. LINE Auth Request
+  const [lineReq, lineRes, promptLine] = useAuthRequest(
+    {
+      clientId: process.env.EXPO_PUBLIC_LINE_CHANNEL_ID || "",
+      scopes: ["profile", "openid", "email"],
+      redirectUri,
+    },
+    lineDiscovery
+  );
+
+  // 3. Discord Auth Request
+  const [discordReq, discordRes, promptDiscord] = useAuthRequest(
+    {
+      clientId: process.env.EXPO_PUBLIC_DISCORD_CLIENT_ID || "",
+      scopes: ["identify", "email"],
+      redirectUri,
+    },
+    discordDiscovery
+  );
+
+  // 4. GitHub Auth Request
+  const [githubReq, githubRes, promptGitHub] = useAuthRequest(
+    {
+      clientId: process.env.EXPO_PUBLIC_GITHUB_CLIENT_ID || "",
+      scopes: ["read:user", "user:email"],
+      redirectUri,
+      usePKCE: false,
+    },
+    githubDiscovery
+  );
+
+  const handleSocialBackendAuth = async (
+    provider: "google" | "line" | "discord" | "github",
+    code: string,
+    codeVerifier?: string
+  ) => {
+    try {
+      setSocialLoading(provider);
+      setLoginError("");
+
+      const response = await fetch(`${API_BASE_URL}/api/auth/social-login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          provider,
+          code,
+          redirect_uri: redirectUri,
+          code_verifier: codeVerifier || "",
+        }),
+      });
+
+      const data = await response.json();
+      if (!response.ok || !data?.user) {
+        throw new Error(data?.message || "เข้าสู่ระบบผ่าน Social ไม่สำเร็จ");
+      }
+
+      await AsyncStorage.setItem("currentUser", JSON.stringify(data.user));
+      if (data.user?.user_id) {
+        await AsyncStorage.setItem("user_id", String(data.user.user_id));
+      }
+
+      const isAdmin =
+        data.user?.role === "admin" || data.user?.is_admin === true;
+
+      if (isAdmin) {
+        router.replace("/admin");
+      } else if (!data.user?.onboarding_completed || data.is_new_user) {
+        // ส่งข้อมูลพื้นฐานไป Auto-fill ที่หน้าสมัครขั้นตอนที่ 1
+        router.replace({
+          pathname: "/register/step1",
+          params: {
+            social_user_id: data.user.user_id || "",
+            auth_provider: data.user.auth_provider || provider,
+            provider_id: data.user.provider_id || "",
+            prefill_username: data.user.username || "",
+            prefill_email: data.user.email || "",
+            prefill_avatar: data.user.avatar_url || "",
+          },
+        });
+      } else {
+        router.replace("/(tabs)/dashboard");
+      }
+    } catch (error: any) {
+      setLoginError(error?.message || "เกิดข้อผิดพลาดในการเข้าสู่ระบบ");
+    } finally {
+      setSocialLoading(null);
+    }
+  };
+
+  useEffect(() => {
+    if (googleRes?.type === "success" && googleRes.params?.code) {
+      handleSocialBackendAuth("google", googleRes.params.code, googleReq?.codeVerifier);
+    }
+  }, [googleRes]);
+
+  useEffect(() => {
+    if (lineRes?.type === "success" && lineRes.params?.code) {
+      handleSocialBackendAuth("line", lineRes.params.code, lineReq?.codeVerifier);
+    }
+  }, [lineRes]);
+
+  useEffect(() => {
+    if (discordRes?.type === "success" && discordRes.params?.code) {
+      handleSocialBackendAuth("discord", discordRes.params.code, discordReq?.codeVerifier);
+    }
+  }, [discordRes]);
+
+  useEffect(() => {
+    if (githubRes?.type === "success" && githubRes.params?.code) {
+      handleSocialBackendAuth("github", githubRes.params.code);
+    }
+  }, [githubRes]);
 
   const clearErrors = () => {
     setEmailError("");
@@ -70,16 +222,14 @@ export default function LoginScreen() {
         await AsyncStorage.setItem("user_id", String(res.user.user_id));
       }
 
-      // เช็กสิทธิ์ว่าเป็นแอดมินหรือไม่
       const isAdmin =
         res.user?.role === "admin" || res.user?.is_admin === true;
 
       if (isAdmin) {
-        router.replace("/admin"); // เปลี่ยน path ให้ตรงกับหน้าแอดมินของคุณ
+        router.replace("/admin");
       } else {
         router.replace("/(tabs)/dashboard");
       }
-
     } catch (error: any) {
       const msg = error?.message || "กรุณาลองใหม่";
       if (msg.includes("ไม่พบบัญชี")) {
@@ -93,6 +243,8 @@ export default function LoginScreen() {
       setSubmitting(false);
     }
   };
+
+  const isBusy = submitting || socialLoading !== null;
 
   return (
     <SafeAreaView style={styles.container}>
@@ -166,7 +318,7 @@ export default function LoginScreen() {
                 <ThemedText style={styles.forgotLinkText}>ลืมรหัสผ่าน?</ThemedText>
               </TouchableOpacity>
 
-              <TouchableOpacity style={styles.loginButton} onPress={handleLogin} disabled={submitting} activeOpacity={0.85}>
+              <TouchableOpacity style={styles.loginButton} onPress={handleLogin} disabled={isBusy} activeOpacity={0.85}>
                 {submitting ? (
                   <ActivityIndicator color="#fff" />
                 ) : (
@@ -174,7 +326,7 @@ export default function LoginScreen() {
                 )}
               </TouchableOpacity>
 
-              {/* --- Social Login --- */}
+              {/* --- Social Login (Google, LINE, Discord, GitHub) --- */}
               <View style={styles.dividerRow}>
                 <View style={styles.dividerLine} />
                 <ThemedText style={styles.dividerText}>หรือเข้าสู่ระบบด้วย</ThemedText>
@@ -182,14 +334,60 @@ export default function LoginScreen() {
               </View>
 
               <View style={styles.socialRow}>
-                <TouchableOpacity style={styles.socialBtn} activeOpacity={0.7}>
-                  <Ionicons name="logo-google" size={24} color={ROW_COLOR_2} />
+                {/* Google */}
+                <TouchableOpacity
+                  style={styles.socialBtn}
+                  activeOpacity={0.7}
+                  disabled={!googleReq || isBusy}
+                  onPress={() => { clearErrors(); promptGoogle(); }}
+                >
+                  {socialLoading === "google" ? (
+                    <ActivityIndicator size="small" color={ORANGE} />
+                  ) : (
+                    <Ionicons name="logo-google" size={24} color={ORANGE} />
+                  )}
                 </TouchableOpacity>
-                <TouchableOpacity style={styles.socialBtn} activeOpacity={0.7}>
-                  <Ionicons name="logo-apple" size={24} color="#000" />
+
+                {/* LINE */}
+                <TouchableOpacity
+                  style={styles.socialBtn}
+                  activeOpacity={0.7}
+                  disabled={!lineReq || isBusy}
+                  onPress={() => { clearErrors(); promptLine(); }}
+                >
+                  {socialLoading === "line" ? (
+                    <ActivityIndicator size="small" color="#06C755" />
+                  ) : (
+                    <FontAwesome5 name="line" size={24} color="#06C755" />
+                  )}
                 </TouchableOpacity>
-                <TouchableOpacity style={styles.socialBtn} activeOpacity={0.7}>
-                  <Ionicons name="logo-facebook" size={24} color="#1877F2" />
+
+                {/* Discord */}
+                <TouchableOpacity
+                  style={styles.socialBtn}
+                  activeOpacity={0.7}
+                  disabled={!discordReq || isBusy}
+                  onPress={() => { clearErrors(); promptDiscord(); }}
+                >
+                  {socialLoading === "discord" ? (
+                    <ActivityIndicator size="small" color="#5865F2" />
+                  ) : (
+                    <Ionicons name="logo-discord" size={24} color="#5865F2" />
+                  )}
+                </TouchableOpacity>
+
+                {/* GitHub */}
+                <TouchableOpacity
+                  style={styles.socialBtn}
+                  activeOpacity={0.7}
+                  disabled={!githubReq || isBusy}
+                  onPress={() => { clearErrors(); promptGitHub(); }}
+                >
+                  {socialLoading === "github" ? (
+                    <ActivityIndicator size="small" color="#24292F" />
+                  ) : (
+                    <Ionicons name="logo-github" size={24} color="#24292F" />
+                  )}
                 </TouchableOpacity>
               </View>
 

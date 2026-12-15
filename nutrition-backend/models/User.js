@@ -20,15 +20,20 @@ const UserSchema = new mongoose.Schema(
     username: { type: String, default: "" },
     email: { type: String, default: "" },
     password: { type: String, default: "" },
+    auth_provider: { type: String, default: "local" }, // "local" | "google" | "line" | "discord" | "github"
+    provider_id: { type: String, default: "" },
     role: { type: String, default: "user" },
     is_owner: { type: Boolean, default: false },
     promoted_at: { type: String, default: "" },
+    auth_token_hash: { type: String, default: "", select: false },
+    auth_token_expires_at: { type: Date, default: null },
     avatar_url: { type: String, default: "" },
     gender: { type: String, default: "" },
     date_of_birth: { type: Date, default: null },
     age: { type: Number, default: 0 },
     height_cm: { type: Number, default: 0 },
     weight_kg: { type: Number, default: 0 },
+    water_target_ml: { type: Number, default: 2000, min: 0, max: 4000 },
 
     body_analysis: {
       bmi: { type: Number, default: 0 },
@@ -121,5 +126,7 @@ const UserSchema = new mongoose.Schema(
 
 UserSchema.index({ user_id: 1 }, { unique: true });
 UserSchema.index({ email: 1 }, { sparse: true });
+UserSchema.index({ auth_provider: 1, provider_id: 1 }, { sparse: true });
+UserSchema.index({ auth_token_hash: 1, auth_token_expires_at: 1 });
 
 module.exports = mongoose.model("User", UserSchema);

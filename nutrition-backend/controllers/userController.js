@@ -2,6 +2,14 @@ const User = require("../models/User");
 const bcrypt = require("bcrypt");
 const NotificationSetting = require('../models/Notification');
 const WaterLog = require('../models/WaterLog');
+const {
+  calculateTDEE,
+  getActivityLabel,
+  normalizeActivityLevel,
+} = require("../utils/activityLevels");
+const { calculateTargetCalories } = require("../utils/calorieTargets");
+const { getWaterTargetRange } = require("../utils/waterTargets");
+const { calculateMacroTargets } = require("../utils/macroTargets");
 
 // 1. ฟังก์ชันดึงค่าตั้งเชื่อมโยงมื้ออาหาร
 const getMealSettings = async (req, res) => {
@@ -61,9 +69,14 @@ const getUserProfile = async (req, res) => {
       return res.status(404).json({ success: false, message: "ไม่พบข้อมูลผู้ใช้รายนี้" });
     }
 
+    const safeUser = user.toObject();
+    delete safeUser.password;
+    delete safeUser.auth_token_hash;
+    delete safeUser.auth_token_expires_at;
+
     return res.status(200).json({
       success: true,
-      data: user
+      data: safeUser
     });
   } catch (error) {
     console.error("❌ Get User Profile Error:", error);
@@ -74,15 +87,45 @@ const getUserProfile = async (req, res) => {
 // 🟢 1. ฟังก์ชันอัปเดตโปรไฟล์ (แก้ไขเพิ่มเติมให้รองรับอีเมล และปิดคำเตือน Mongoose)
 const updateUserProfile = async (req, res) => {
   try {
-    // เพิ่มการรับค่า email จาก req.body
-    const { userId, weight_kg, height_cm, gender, date_of_birth, username, email } = req.body;
+    const userId = req.user.user_id;
+    const { weight_kg, height_cm, gender, date_of_birth, username, email } = req.body;
+    const weight = Number(weight_kg);
+    const height = Number(height_cm);
+    const trimmedUsername = typeof username === "string" ? username.trim() : "";
+    const normalizedEmail = typeof email === "string" ? email.trim().toLowerCase() : "";
+    const birthDateText = typeof date_of_birth === "string" ? date_of_birth : "";
+    const birthDate = new Date(`${birthDateText}T00:00:00.000Z`);
 
-    if (!userId) {
-      return res.status(400).json({ success: false, message: "กรุณาส่ง userId มาด้วย" });
+    if (!trimmedUsername || trimmedUsername.length > 60) {
+      return res.status(400).json({ success: false, message: "กรุณากรอกชื่อผู้ใช้ไม่เกิน 60 ตัวอักษร" });
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+      return res.status(400).json({ success: false, message: "รูปแบบอีเมลไม่ถูกต้อง" });
+    }
+    if (!Number.isFinite(weight) || weight <= 0 || !Number.isFinite(height) || height <= 0) {
+      return res.status(400).json({ success: false, message: "น้ำหนักและส่วนสูงต้องเป็นตัวเลขที่มากกว่า 0" });
+    }
+    if (
+      !/^\d{4}-\d{2}-\d{2}$/.test(birthDateText) ||
+      Number.isNaN(birthDate.getTime()) ||
+      birthDate.toISOString().slice(0, 10) !== birthDateText ||
+      birthDate > new Date()
+    ) {
+      return res.status(400).json({ success: false, message: "วันเกิดไม่ถูกต้อง" });
+    }
+    if (!["ชาย", "หญิง", "male", "female"].includes(gender)) {
+      return res.status(400).json({ success: false, message: "กรุณาระบุเพศให้ถูกต้อง" });
+    }
+
+    const emailInUse = await User.findOne({
+      email: normalizedEmail,
+      user_id: { $ne: userId },
+    }).select("user_id");
+    if (emailInUse) {
+      return res.status(409).json({ success: false, message: "อีเมลนี้ถูกใช้งานแล้ว" });
     }
 
     // 1. คำนวณอายุจาก วันเกิด
-    const birthDate = new Date(date_of_birth);
     const today = new Date();
     let age = today.getFullYear() - birthDate.getFullYear();
     const m = today.getMonth() - birthDate.getMonth();
@@ -90,27 +133,25 @@ const updateUserProfile = async (req, res) => {
       age--;
     }
 
-    // 2. สูตรคำนวณ BMR (Mifflin-St Jeor Equation)
-    let bmr = 0;
-    if (gender === "ชาย") {
-      bmr = 10 * weight_kg + 6.25 * height_cm - 5 * age + 5;
-    } else {
-      bmr = 10 * weight_kg + 6.25 * height_cm - 5 * age - 161;
-    }
-
-    // 3. คำนวณ TDEE ตามระดับกิจกรรมเดิมที่มีใน DB (ถ้าไม่มีให้คูณ 1.55 เป็นค่ากลาง)
+    // 2. คำนวณ TDEE ด้วย activity factor มาตรฐานเดียวกับการสมัครสมาชิก
     const userExist = await User.findOne({ user_id: userId });
-    const activityLevel = userExist?.health_goals?.activity_level || "ปานกลาง";
-    
-    let activityMultiplier = 1.375; // ออกกำลังกายน้อย
-    if (activityLevel === "ปานกลาง") activityMultiplier = 1.55;
-    if (activityLevel === "หนัก") activityMultiplier = 1.725;
-
-    const tdee = Math.round(bmr * activityMultiplier);
+    if (!userExist) {
+      return res.status(404).json({ success: false, message: "ไม่พบผู้ใช้รายนี้" });
+    }
+    const activityLevel = normalizeActivityLevel(
+      userExist?.health_goals?.activity_level
+    );
+    const tdee = calculateTDEE(
+      gender,
+      weight,
+      height,
+      age,
+      activityLevel
+    );
 
     // 4. คำนวณ BMI และ สถานะร่างกายใหม่
-    const heightInMeters = height_cm / 100;
-    const bmi = parseFloat((weight_kg / (heightInMeters * heightInMeters)).toFixed(1));
+    const heightInMeters = height / 100;
+    const bmi = parseFloat((weight / (heightInMeters * heightInMeters)).toFixed(1));
     let status = "น้ำหนักปกติ";
     let color = "green";
 
@@ -120,21 +161,27 @@ const updateUserProfile = async (req, res) => {
 
     // 5. Recalculate goal-adjusted targets (Single Source of Truth)
     const goal = String(userExist?.health_goals?.primary_goal || '').trim();
-    const targetCalories = goal === 'ลดน้ำหนัก' ? Math.max(1000, Math.round(tdee - 300))
-                         : goal === 'เพิ่มกล้ามเนื้อ' ? Math.round(tdee + 200)
-                         : Math.round(tdee);
-    const targetCarbG = targetCalories > 0 ? Math.round((targetCalories * 0.5) / 4) : 0;
-    const targetFatG  = targetCalories > 0 ? Math.round((targetCalories * 0.25) / 9) : 0;
+    const targetCalories = calculateTargetCalories(tdee, goal);
+    const macroTargets = calculateMacroTargets(
+      targetCalories,
+      userExist.health_goals?.protein_target_g
+    );
+    if (!macroTargets.valid) {
+      return res.status(400).json({
+        success: false,
+        message: macroTargets.message,
+      });
+    }
 
     // 6. อัปเดตข้อมูลลงฐานข้อมูล
     const updatedUser = await User.findOneAndUpdate(
       { user_id: userId },
       {
         $set: {
-          username,
-          email,
-          weight_kg,
-          height_cm,
+          username: trimmedUsername,
+          email: normalizedEmail,
+          weight_kg: weight,
+          height_cm: height,
           gender,
           date_of_birth: birthDate,
           age,
@@ -142,9 +189,11 @@ const updateUserProfile = async (req, res) => {
           "body_analysis.status": status,
           "body_analysis.color": color,
           "health_goals.tdee_target_kcal": tdee,
+          "health_goals.activity_level": getActivityLabel(activityLevel),
           "health_goals.target_calories": targetCalories,
-          "health_goals.target_carb_g": targetCarbG,
-          "health_goals.target_fat_g": targetFatG,
+          "health_goals.protein_target_g": macroTargets.target_protein_g,
+          "health_goals.target_carb_g": macroTargets.target_carb_g,
+          "health_goals.target_fat_g": macroTargets.target_fat_g,
         }
       },
       { returnDocument: 'after' }
@@ -154,10 +203,15 @@ const updateUserProfile = async (req, res) => {
       return res.status(404).json({ success: false, message: "ไม่พบผู้ใช้รายนี้" });
     }
 
+    const safeUpdatedUser = updatedUser.toObject();
+    delete safeUpdatedUser.password;
+    delete safeUpdatedUser.auth_token_hash;
+    delete safeUpdatedUser.auth_token_expires_at;
+
     return res.status(200).json({
       success: true,
       message: "อัปเดตข้อมูลส่วนตัวและคำนวณ TDEE ใหม่สำเร็จ",
-      data: updatedUser
+      data: safeUpdatedUser
     });
 
   } catch (error) {
@@ -169,29 +223,38 @@ const updateUserProfile = async (req, res) => {
 // 🔒 2. ฟังก์ชันสำหรับเปลี่ยนรหัสผ่าน (สร้างขึ้นใหม่)
 const changePassword = async (req, res) => {
   try {
-    const { userId, password } = req.body;
+    const { currentPassword, password } = req.body;
 
-    if (!userId || !password) {
+    if (
+      typeof currentPassword !== "string" ||
+      !currentPassword ||
+      typeof password !== "string" ||
+      !password
+    ) {
       return res.status(400).json({ success: false, message: "ข้อมูลไม่ครบถ้วนสำหรับการเปลี่ยนรหัสผ่าน" });
     }
 
-    // เข้ารหัสผ่านใหม่ (บดสับรหัสผ่าน) ด้วย bcrypt ก่อนจัดเก็บลงฐานข้อมูล เพื่อความปลอดภัย
-    // หมายเหตุ: ถ้าในระบบของคุณตอนสมัครสมาชิกใช้สูตร bcrypt.hash ให้เปิดใช้งานตรงนี้ได้เลยครับ
+    const userId = req.user.user_id;
+    const user = await User.findOne({ user_id: userId });
+    if (!user || !(await bcrypt.compare(currentPassword, user.password))) {
+      return res.status(401).json({ success: false, message: "รหัสผ่านปัจจุบันไม่ถูกต้อง" });
+    }
+
     const salt = await bcrypt.genSalt(10);
     const hashedPassword = await bcrypt.hash(password, salt);
 
     const updatedUser = await User.findOneAndUpdate(
-      { user_id: userId },
+      { user_id: userId, password: user.password },
       {
         $set: {
-          password: hashedPassword // 👈 อัปเดตรหัสผ่านที่เข้ารหัสแล้วลงใน DB
+          password: hashedPassword
         }
       },
       { returnDocument: 'after' }
     );
 
     if (!updatedUser) {
-      return res.status(404).json({ success: false, message: "ไม่พบข้อมูลผู้ใช้ที่ต้องการเปลี่ยนรหัสผ่าน" });
+      return res.status(401).json({ success: false, message: "ไม่สามารถยืนยันตัวตนได้ กรุณาลองอีกครั้ง" });
     }
 
     return res.status(200).json({
@@ -225,11 +288,17 @@ const updateUserGoal = async (req, res) => {
     // 4. Recalculate goal-adjusted targets (goal changed!)
     const tdee = Number(user?.health_goals?.tdee_target_kcal) || 0;
     const goal = String(primary_goal || '').trim();
-    const targetCalories = goal === 'ลดน้ำหนัก' ? Math.max(1000, Math.round(tdee - 300))
-                         : goal === 'เพิ่มกล้ามเนื้อ' ? Math.round(tdee + 200)
-                         : Math.round(tdee);
-    const targetCarbG = targetCalories > 0 ? Math.round((targetCalories * 0.5) / 4) : 0;
-    const targetFatG  = targetCalories > 0 ? Math.round((targetCalories * 0.25) / 9) : 0;
+    const targetCalories = calculateTargetCalories(tdee, goal);
+    const macroTargets = calculateMacroTargets(
+      targetCalories,
+      user.health_goals?.protein_target_g
+    );
+    if (!macroTargets.valid) {
+      return res.status(400).json({
+        success: false,
+        message: macroTargets.message,
+      });
+    }
 
     // 5. อัปเดตข้อมูลลง MongoDB โดยอ้างอิงฟิลด์ให้ตรงเป๊ะ
     const updatedUser = await User.findOneAndUpdate(
@@ -240,8 +309,9 @@ const updateUserGoal = async (req, res) => {
           "health_goals.target_weight_kg": target_weight_kg,
           "health_goals.duration_weeks": duration_weeks,
           "health_goals.target_calories": targetCalories,
-          "health_goals.target_carb_g": targetCarbG,
-          "health_goals.target_fat_g": targetFatG,
+          "health_goals.protein_target_g": macroTargets.target_protein_g,
+          "health_goals.target_carb_g": macroTargets.target_carb_g,
+          "health_goals.target_fat_g": macroTargets.target_fat_g,
         }
       },
       { returnDocument: 'after' }
@@ -262,37 +332,69 @@ const updateUserGoal = async (req, res) => {
 // ฟังก์ชันสำหรับอัปเดตระดับกิจกรรมและโปรตีน (และคำนวณแคลอรี่ใหม่)
 const updateUserActivity = async (req, res) => {
   try {
-    const { userId, activity_level, protein_target_g, tdee_target_kcal } = req.body;
+    const { userId, activity_level, protein_target_g } = req.body;
 
-    if (!userId || !activity_level || !protein_target_g || !tdee_target_kcal) {
+    if (
+      !userId ||
+      !activity_level ||
+      !Number.isFinite(Number(protein_target_g)) ||
+      Number(protein_target_g) <= 0
+    ) {
       return res.status(400).json({ success: false, message: "กรุณาส่งข้อมูลมาให้ครบถ้วน" });
     }
 
-    // Get user's goal to calculate adjusted targets
+    // Calculate TDEE on the server so client calculations cannot diverge.
     const user = await User.findOne({ user_id: userId }).lean();
     if (!user) {
       return res.status(404).json({ success: false, message: "ไม่พบข้อมูลผู้ใช้" });
     }
 
+    const normalizedActivity = normalizeActivityLevel(activity_level);
+    const birthDate = new Date(user.date_of_birth);
+    const today = new Date();
+    let age = Number(user.age) || today.getFullYear() - birthDate.getFullYear();
+    if (
+      !user.age &&
+      (today.getMonth() < birthDate.getMonth() ||
+        (today.getMonth() === birthDate.getMonth() &&
+          today.getDate() < birthDate.getDate()))
+    ) {
+      age -= 1;
+    }
+    const tdee = calculateTDEE(
+      user.gender,
+      user.weight_kg,
+      user.height_cm,
+      age,
+      normalizedActivity
+    );
+    const activityLabel = getActivityLabel(normalizedActivity);
+
     // Apply goal-based calorie adjustment (mirrors frontend step1)
     const goal = String(user?.health_goals?.primary_goal || '').trim();
-    const targetCalories = goal === 'ลดน้ำหนัก' ? Math.max(1000, Math.round(tdee_target_kcal - 300))
-                         : goal === 'เพิ่มกล้ามเนื้อ' ? Math.round(tdee_target_kcal + 200)
-                         : Math.round(tdee_target_kcal);
-    const targetCarbG = targetCalories > 0 ? Math.round((targetCalories * 0.5) / 4) : 0;
-    const targetFatG  = targetCalories > 0 ? Math.round((targetCalories * 0.25) / 9) : 0;
+    const targetCalories = calculateTargetCalories(tdee, goal);
+    const macroTargets = calculateMacroTargets(
+      targetCalories,
+      protein_target_g
+    );
+    if (!macroTargets.valid) {
+      return res.status(400).json({
+        success: false,
+        message: macroTargets.message,
+      });
+    }
 
     // อัปเดตข้อมูลลง MongoDB ให้สัมพันธ์กันทั้งหมด
     const updatedUser = await User.findOneAndUpdate(
       { user_id: userId },
       {
         $set: {
-          "health_goals.activity_level": activity_level,
-          "health_goals.protein_target_g": protein_target_g,
-          "health_goals.tdee_target_kcal": tdee_target_kcal,
+          "health_goals.activity_level": activityLabel,
+          "health_goals.protein_target_g": macroTargets.target_protein_g,
+          "health_goals.tdee_target_kcal": tdee,
           "health_goals.target_calories": targetCalories,
-          "health_goals.target_carb_g": targetCarbG,
-          "health_goals.target_fat_g": targetFatG,
+          "health_goals.target_carb_g": macroTargets.target_carb_g,
+          "health_goals.target_fat_g": macroTargets.target_fat_g,
         }
       },
       { returnDocument: 'after' }
@@ -359,13 +461,10 @@ const updateUserInterestedCuisines = async (req, res) => {
 // 🟢 เพิ่มฟังก์ชันอัปเดตรูปโปรไฟล์
 const uploadAvatar = async (req, res) => {
   try {
-    const { userId, avatar_url } = req.body;
+    const userId = req.user.user_id;
+    const { avatar_url } = req.body;
 
-    if (!userId) {
-      return res.status(400).json({ success: false, message: "กรุณาส่ง userId" });
-    }
-
-    if (!avatar_url) {
+    if (typeof avatar_url !== "string" || !avatar_url.trim()) {
       return res.status(400).json({ success: false, message: "กรุณาส่ง avatar_url" });
     }
 
@@ -627,11 +726,9 @@ const deleteUserAllergy = async (req, res) => {
 // ==========================================
 const updateProfilePicture = async (req, res) => {
   try {
-    const { userId, avatar_url } = req.body;
-    if (!userId) {
-      return res.status(400).json({ success: false, message: "กรุณาส่ง userId" });
-    }
-    if (!avatar_url) {
+    const userId = req.user.user_id;
+    const { avatar_url } = req.body;
+    if (typeof avatar_url !== "string" || !avatar_url.trim()) {
       return res.status(400).json({ success: false, message: "กรุณาส่ง avatar_url" });
     }
 
@@ -666,9 +763,24 @@ const updateProfilePicture = async (req, res) => {
 const updateMealWaterSettings = async (req, res) => {
   try {
     const { userId, meals, water_target_ml } = req.body;
+    const waterTarget = Number(water_target_ml);
 
     if (!userId) {
       return res.status(400).json({ success: false, message: "กรุณาระบุรหัสผู้ใช้" });
+    }
+    if (!Array.isArray(meals)) {
+      return res.status(400).json({ success: false, message: "กรุณาระบุตารางมื้ออาหาร" });
+    }
+    const existingUser = await User.findOne({ user_id: userId }).lean();
+    if (!existingUser) {
+      return res.status(404).json({ success: false, message: "ไม่พบข้อมูลผู้ใช้ในระบบ" });
+    }
+    const waterRange = getWaterTargetRange(existingUser.weight_kg);
+    if (!Number.isInteger(waterTarget) || waterTarget < waterRange.minimum || waterTarget > waterRange.maximum) {
+      return res.status(400).json({
+        success: false,
+        message: `เป้าหมายน้ำต้องอยู่ระหว่าง ${waterRange.minimum.toLocaleString()}-${waterRange.maximum.toLocaleString()} มล.`,
+      });
     }
 
     // ==========================================
@@ -680,7 +792,7 @@ const updateMealWaterSettings = async (req, res) => {
         $set: { 
           "meal_settings.meals_per_day": meals.length,
           "meal_settings.schedules": meals, 
-          "water_target_ml": water_target_ml 
+          "water_target_ml": waterTarget
         } 
       },
       { returnDocument: 'after' }
@@ -720,12 +832,12 @@ const updateMealWaterSettings = async (req, res) => {
     // หาวันที่ปัจจุบันในฟอร์แมต YYYY-MM-DD อิงตาม Timezone ที่ใช้งาน
     // ตัวอย่างการสร้าง String วันที่ เช่น "2026-03-26"
     const today = new Date();
-    const todayString = today.toISOString().split('T')[0]; 
+    const todayString = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
 
     // อัปเดตเป้าหมายน้ำของวันนี้ (ถ้าวันนี้ยังไม่มี log ก็ไม่เป็นไร ระบบจะได้ไม่พัง ใช้ findOneAndUpdate)
     await WaterLog.findOneAndUpdate(
       { user_id: userId, date: todayString },
-      { $set: { target_ml: water_target_ml } }
+      { $set: { target_ml: waterTarget } }
     );
 
     // ==========================================
@@ -738,6 +850,55 @@ const updateMealWaterSettings = async (req, res) => {
 
   } catch (error) {
     console.error("❌ Update Meal/Water Settings Error:", error);
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+const updateWaterTarget = async (req, res) => {
+  try {
+    const { userId, water_target_ml } = req.body;
+    const waterTarget = Number(water_target_ml);
+
+    if (!userId) {
+      return res.status(400).json({ success: false, message: "กรุณาระบุรหัสผู้ใช้" });
+    }
+    const existingUser = await User.findOne({ user_id: userId }).lean();
+    if (!existingUser) {
+      return res.status(404).json({ success: false, message: "ไม่พบข้อมูลผู้ใช้ในระบบ" });
+    }
+    const waterRange = getWaterTargetRange(existingUser.weight_kg);
+    if (!Number.isInteger(waterTarget) || waterTarget < waterRange.minimum || waterTarget > waterRange.maximum) {
+      return res.status(400).json({
+        success: false,
+        message: `เป้าหมายน้ำต้องอยู่ระหว่าง ${waterRange.minimum.toLocaleString()}-${waterRange.maximum.toLocaleString()} มล.`,
+      });
+    }
+
+    const user = await User.findOneAndUpdate(
+      { user_id: userId },
+      { $set: { water_target_ml: waterTarget } },
+      { new: true, runValidators: true }
+    );
+
+    const now = new Date();
+    const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+    const waterLog = await WaterLog.findOneAndUpdate(
+      { user_id: userId, date: today },
+      {
+        $set: { target_ml: waterTarget },
+        $setOnInsert: { user_id: userId, date: today, total_drank_ml: 0, records: [] },
+      },
+      { new: true, upsert: true, runValidators: true }
+    );
+
+    return res.status(200).json({
+      success: true,
+      message: "บันทึกเป้าหมายการดื่มน้ำเรียบร้อยแล้ว",
+      water_target_ml: waterTarget,
+      waterLog,
+    });
+  } catch (error) {
+    console.error("❌ Update Water Target Error:", error);
     return res.status(500).json({ success: false, message: error.message });
   }
 };
@@ -879,6 +1040,7 @@ module.exports = {
   updateUserDislikedFoods,
   updateUserInterestedCuisines,
   updateMealWaterSettings,
+  updateWaterTarget,
   uploadAvatar,
   getUserAllergies,
   saveUserAllergies,

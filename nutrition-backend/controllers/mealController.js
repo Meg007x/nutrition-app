@@ -1,54 +1,54 @@
-﻿const DailyPlan = require("../models/DailyPlan");
+﻿﻿const DailyPlan = require("../models/DailyPlan");
 const MasterFood = require("../models/MasterFood");
+const MealLog = require("../models/MealLog");
 const User = require("../models/User");
-const { getNutritionWithFallback, buildDailyTarget, buildDailySummary, num } = require("../utils/nutritionCalculator");
+const { buildDailySummary, num } = require("../utils/nutritionCalculator");
+const { calculateMacroTargets } = require("../utils/macroTargets");
+const {
+  isLockedMealStatus,
+  normalizeMealType,
+} = require("../utils/mealTypes");
 
 // ======================================================
 // Shared: Calculate Daily Nutrition Target from User
-// Uses stored targets (Single Source of Truth) first,
-// then falls back to formula-based calculation
+// Uses stored calories and protein, then derives macros with the shared formula.
 // ======================================================
 
 function calculateDailyNutritionTarget(user) {
-  // Source 1: Stored targets (primary)
-  const storedKcal = user?.health_goals?.target_calories || 0;
-  const storedProtein = user?.health_goals?.protein_target_g || 0;
-  const storedCarb = user?.health_goals?.target_carb_g || 0;
-  const storedFat = user?.health_goals?.target_fat_g || 0;
-
-  if (storedKcal > 0) {
-    return {
-      kcal: storedKcal,
-      protein_g: storedProtein,
-      carb_g: storedCarb,
-      fat_g: storedFat,
-      fiber_g: 0,
-      sodium_mg: 0,
-      // v2: daily_target for DailyPlan schema
-      daily_target: {
-        target_kcal: storedKcal,
-        target_protein_g: storedProtein,
-        target_carb_g: storedCarb,
-        target_fat_g: storedFat,
-      },
-    };
+  const healthGoals = user?.health_goals;
+  if (
+    healthGoals?.target_calories == null ||
+    healthGoals?.protein_target_g == null
+  ) {
+    return null;
   }
 
-  // Source 2: Fallback to raw TDEE + formula (legacy)
-  const targetKcal = user?.health_goals?.tdee_target_kcal || 0;
-  const protein_g = user?.health_goals?.protein_target_g || 0;
-  const carb_g = targetKcal > 0 ? Math.round((targetKcal * 0.5) / 4) : 0;
-  const fat_g = targetKcal > 0 ? Math.round((targetKcal * 0.25) / 9) : 0;
+  const targetKcal = num(healthGoals.target_calories);
+  const protein_g = num(healthGoals.protein_target_g);
+
+  if (targetKcal <= 0 || protein_g <= 0) {
+    return null;
+  }
+
+  const macroTargets = calculateMacroTargets(targetKcal, protein_g);
+  if (!macroTargets.valid) {
+    return null;
+  }
 
   return {
     kcal: targetKcal,
-    protein_g,
-    carb_g,
-    fat_g,
+    protein_g: macroTargets.target_protein_g,
+    carb_g: macroTargets.target_carb_g,
+    fat_g: macroTargets.target_fat_g,
     fiber_g: 0,
     sodium_mg: 0,
-    // v2: daily_target for DailyPlan schema
-    daily_target: buildDailyTarget(user),
+    // Snapshot targets at plan creation so later profile changes do not alter this plan.
+    daily_target: {
+      target_kcal: targetKcal,
+      target_protein_g: macroTargets.target_protein_g,
+      target_carb_g: macroTargets.target_carb_g,
+      target_fat_g: macroTargets.target_fat_g,
+    },
   };
 }
 
@@ -73,6 +73,119 @@ function addDays(dateString, days) {
   return formatDate(date);
 }
 
+function slotMatchesLoggedMeal(slot, mealType) {
+  const normalizedMealType = normalizeMealType(mealType);
+  return Boolean(normalizedMealType) && [
+    slot?.slot_name,
+    slot?.meal_type,
+  ].some((slotType) => normalizeMealType(slotType) === normalizedMealType);
+}
+
+function isSlotLocked(slot, loggedMealTypes = []) {
+  return (
+    isLockedMealStatus(slot?.status) ||
+    Boolean(slot?.is_logged) ||
+    loggedMealTypes.some((mealType) => slotMatchesLoggedMeal(slot, mealType))
+  );
+}
+
+async function isPersistedPlanSlotLocked(plan, slot) {
+  if (isSlotLocked(slot)) return true;
+  const loggedMeals = await MealLog.find({
+    user_id: String(plan.user_id),
+    date: String(plan.date),
+  }).select("meal_type").lean();
+  return isSlotLocked(
+    slot,
+    loggedMeals.map((meal) => meal.meal_type)
+  );
+}
+
+async function addLoggedStatusToPlans(plans) {
+  if (!plans.length) return plans;
+
+  const userIds = [...new Set(plans.map((plan) => String(plan.user_id)))];
+  const dates = [...new Set(plans.map((plan) => String(plan.date)))];
+  const logs = await MealLog.find({
+    user_id: { $in: userIds },
+    date: { $in: dates },
+  }).select("user_id date meal_type").lean();
+  const loggedByPlanDay = new Map();
+
+  logs.forEach((log) => {
+    const key = `${log.user_id}|${log.date}`;
+    if (!loggedByPlanDay.has(key)) loggedByPlanDay.set(key, []);
+    loggedByPlanDay.get(key).push(log.meal_type);
+  });
+
+  const plansWithLoggedStatus = plans.map((plan) => {
+    const loggedMealTypes =
+      loggedByPlanDay.get(`${plan.user_id}|${plan.date}`) || [];
+    return {
+      ...plan,
+      slots: (plan.slots || []).map((slot) => ({
+        ...slot,
+        is_logged: loggedMealTypes.some((mealType) =>
+          slotMatchesLoggedMeal(slot, mealType)
+        ),
+      })),
+    };
+  });
+  return hydrateAddonImages(plansWithLoggedStatus);
+}
+
+function getFoodImageSource(food) {
+  const image =
+    food?.image ||
+    food?.image_url ||
+    food?.imageUrl ||
+    food?.photo ||
+    food?.photo_url ||
+    food?.thumbnail_url ||
+    food?.thumbnail ||
+    food?.images?.[0] ||
+    "";
+  return typeof image === "string" ? image : "";
+}
+
+async function hydrateAddonImages(plans) {
+  const foodIds = [
+    ...new Set(
+      plans.flatMap((plan) =>
+        (plan.slots || []).flatMap((slot) =>
+          (slot.addons || [])
+            .map((food) => String(food.food_id || food._id || ""))
+            .filter(Boolean)
+        )
+      )
+    ),
+  ];
+  if (!foodIds.length) return plans;
+
+  const masterFoods = await MasterFood.find({
+    _id: { $in: foodIds },
+  }).lean();
+  const imagesByFoodId = new Map(
+    masterFoods
+      .map((food) => [String(food._id), getFoodImageSource(food)])
+      .filter(([, image]) => Boolean(image))
+  );
+
+  return plans.map((plan) => ({
+    ...plan,
+    slots: (plan.slots || []).map((slot) => ({
+      ...slot,
+      addons: (slot.addons || []).map((addon) => {
+        const masterImage = imagesByFoodId.get(
+          String(addon.food_id || addon._id || "")
+        );
+        const image = masterImage || getFoodImageSource(addon);
+        return image ? { ...addon, image_url: image } : addon;
+      }),
+    })),
+  }));
+}
+
 function isValidDate(dateString) {
   if (typeof dateString !== "string") return false;
   if (!/^\d{4}-\d{2}-\d{2}$/.test(dateString)) return false;
@@ -86,21 +199,38 @@ function number(value) {
 }
 
 function getNutrition(food) {
-  // Sync fallback: nutrition_per_portion (v1 static)
-  const nutrition = food?.nutrition_per_portion || {};
+  // Support both the current schema and older/imported MasterFood field names.
+  const sources = [
+    food?.calculated_nutrition,
+    food?.nutrition_per_portion,
+    food?.nutrition_per_100g,
+    food?.nutrition,
+    food?.nutrients,
+    food?.macros,
+  ].filter((value) => value && typeof value === "object");
+  const nutrition = sources.find((value) =>
+    [value.kcal, value.calories, value.energy_kcal, value.protein_g, value.protein,
+      value.carb_g, value.carbs_g, value.carbohydrates_g, value.fat_g, value.fat]
+      .some((number) => Number(number) > 0)
+  ) || sources[0] || {};
+  const factor = nutrition === food?.nutrition_per_100g
+    ? (num(food?.portion_reference?.total_weight_g) || 100) / 100
+    : 1;
   return {
-    kcal: num(nutrition.kcal),
-    protein_g: num(nutrition.protein_g),
-    carb_g: num(nutrition.carb_g),
-    fat_g: num(nutrition.fat_g),
-    fiber_g: num(nutrition.fiber_g),
-    sodium_mg: num(nutrition.sodium_mg),
+    kcal: num(nutrition.kcal ?? nutrition.calories ?? nutrition.energy_kcal ?? food?.kcal) * factor,
+    protein_g: num(nutrition.protein_g ?? nutrition.protein ?? food?.protein_g) * factor,
+    carb_g: num(nutrition.carb_g ?? nutrition.carbs_g ?? nutrition.carbohydrates_g ?? nutrition.carbs ?? food?.carb_g) * factor,
+    fat_g: num(nutrition.fat_g ?? nutrition.fat ?? food?.fat_g) * factor,
+    fiber_g: num(nutrition.fiber_g ?? nutrition.fiber ?? food?.fiber_g) * factor,
+    sodium_mg: num(nutrition.sodium_mg ?? nutrition.sodium ?? food?.sodium_mg) * factor,
   };
 }
 
 // v2: Async version with USDA-based calculation
 async function getNutritionAsync(food) {
-  return getNutritionWithFallback(food);
+  // MasterFood is the source of truth for menu nutrition. Do not recalculate
+  // it from Ingredient documents, whose values may describe different foods.
+  return getNutrition(food);
 }
 
 function addNutrition(current, nutrition) {
@@ -117,27 +247,46 @@ function addNutrition(current, nutrition) {
 function mapFood(food) {
   if (!food) return null;
   const nutrition = getNutrition(food);
+  const image = getFoodImageSource(food);
   return {
     food_id: food._id || food.food_id || null,
     name: food.name || "",
     name_en: food.name_en || "",
-    image_url: food.image || food.image_url || "",
+    image_url: image,
     category: food.category || "",
     kcal: nutrition.kcal,
-    nutrition_per_portion: food.nutrition_per_portion || {
-      kcal: nutrition.kcal,
-      protein_g: nutrition.protein_g,
-      carb_g: nutrition.carb_g,
-      fat_g: nutrition.fat_g,
-      fiber_g: nutrition.fiber_g,
-      sodium_mg: nutrition.sodium_mg,
-    },
+    nutrition_per_portion: nutrition,
     // v2 fields
     portion_multiplier: 1.0,
-    actual_weight_g: food.portion?.gram || 0,
+    actual_weight_g: food.portion?.gram || food.portion_reference?.total_weight_g || 0,
     calculated_nutrition: null,
     allergens_summary: food.allergens_summary || [],
   };
+}
+
+function pickDiverseFood(foods, targetKcal, usedToday, usageCounts) {
+  const unused = foods.filter((food) => !usedToday.has(String(food._id || food.food_id)));
+  const pool = unused.length > 0 ? unused : foods;
+  const ranked = pool.map((food) => ({
+    food,
+    id: String(food._id || food.food_id),
+    distance: Math.abs(getNutrition(food).kcal - targetKcal),
+  })).sort((a, b) => a.distance - b.distance);
+
+  if (ranked.length === 0) return null;
+
+  // Keep choices near the calorie target, then prefer foods used less often.
+  // Randomizing within that band avoids a deterministic single-menu plan.
+  const bestDistance = ranked[0].distance;
+  const tolerance = Math.max(100, targetKcal * 0.15);
+  const nearTarget = ranked.filter((item) => item.distance <= bestDistance + tolerance);
+  const minimumUses = Math.min(...nearTarget.map((item) => usageCounts.get(item.id) || 0));
+  const leastUsed = nearTarget.filter((item) => (usageCounts.get(item.id) || 0) === minimumUses);
+  const chosen = leastUsed[Math.floor(Math.random() * leastUsed.length)];
+
+  usedToday.add(chosen.id);
+  usageCounts.set(chosen.id, (usageCounts.get(chosen.id) || 0) + 1);
+  return chosen.food;
 }
 
 function flattenValues(obj) {
@@ -174,6 +323,13 @@ async function createMealPlans(req, res) {
     if (!user) return res.status(404).json({ success: false, message: "ไม่พบผู้ใช้" });
 
     const dailyTarget = calculateDailyNutritionTarget(user);
+    if (!dailyTarget) {
+      return res.status(400).json({
+        success: false,
+        message:
+          "ไม่พบเป้าหมายแคลอรี่หรือโปรตีนที่ถูกต้อง กรุณาตรวจสอบข้อมูลสุขภาพก่อนสร้างแผน",
+      });
+    }
     const { kcal: target_kcal, protein_g, carb_g, fat_g, fiber_g, sodium_mg } = dailyTarget;
 
     console.log("📋 DAILY TARGET from User.health_goals:", JSON.stringify(dailyTarget));
@@ -216,6 +372,11 @@ async function createMealPlans(req, res) {
     // v2: Build allergen code set from user.allergies_v2
     const userDoc = await User.findOne({ $or: [{ user_id }, { username: user_id }, { email: user_id }] }).lean();
     const allergyV2Codes = [];
+    const allergyNames = new Set(
+      [...allergyList, ...((userDoc?.allergies_v2 || []).map((item) => item.label).filter(Boolean))]
+        .map((name) => String(name).trim().toLowerCase())
+        .filter(Boolean)
+    );
     if (userDoc && Array.isArray(userDoc.allergies_v2)) {
       userDoc.allergies_v2.forEach(function(a) { if (a.code) allergyV2Codes.push(a.code); });
     }
@@ -228,10 +389,8 @@ async function createMealPlans(req, res) {
         conditions.push({ allergens: { $not: { $elemMatch: { $in: excludeRegex } } } });
         conditions.push({ name: { $not: { $in: excludeRegex } } });
       }
-      // v2: exclude by allergens_summary codes
-      if (allergyV2Codes.length > 0) {
-        conditions.push({ allergens_summary: { $nin: allergyV2Codes } });
-      }
+      // allergens_summary is now an array of hierarchy objects; final filtering
+      // uses allergenChecker so both legacy string codes and object entries work.
       foodQuery = conditions.length > 0 ? { $and: conditions } : {};
     }
 
@@ -240,97 +399,214 @@ async function createMealPlans(req, res) {
 
     // ─── Ingredient-level filtering (v2) ─────────────────
     // Check each food's ingredients[] against user's specific allergies & dislikes
+        // ─── Ingredient-level filtering (v2) ─────────────────
+    // รวมการกรองจาก allergies_v2, disliked_foods
+    // และ disliked_ingredients_v2 ของทั้งสองฝั่ง
     let filteredFoods = allFoods;
-    if (allergyV2Codes.length > 0 || (userDoc && (userDoc.disliked_foods || (userDoc.disliked_ingredients_v2 && userDoc.disliked_ingredients_v2.length > 0)))) {
-      // Build set of blocked ingredient _ids from user's allergies_v2
+
+    const hasDislikedFoods =
+      userDoc &&
+      userDoc.disliked_foods &&
+      Object.keys(userDoc.disliked_foods).length > 0;
+
+    const hasDislikedIngredientsV2 =
+      userDoc &&
+      Array.isArray(userDoc.disliked_ingredients_v2) &&
+      userDoc.disliked_ingredients_v2.length > 0;
+
+    if (
+      allergyV2Codes.length > 0 ||
+      allergyNames.size > 0 ||
+      excludeList.length > 0 ||
+      hasDislikedFoods ||
+      hasDislikedIngredientsV2
+    ) {
+      // เก็บรหัสสารก่อภูมิแพ้
       const allV2Codes = [...allergyV2Codes];
 
-      // Collect ingredient_ids from allergies_v2 (specific items)
+      // เก็บ ID ของวัตถุดิบที่ผู้ใช้แพ้หรือไม่ต้องการ
       const v2IngredientIds = new Set();
+
       if (userDoc && Array.isArray(userDoc.allergies_v2)) {
-        userDoc.allergies_v2.forEach(function(a) {
-          if (a.ingredient_id) v2IngredientIds.add(a.ingredient_id);
+        userDoc.allergies_v2.forEach(function (a) {
+          if (a.ingredient_id) {
+            v2IngredientIds.add(String(a.ingredient_id));
+          }
         });
       }
 
-      // Also collect ingredient_ids from disliked_ingredients_v2
+      // เพิ่ม ID จาก disliked_ingredients_v2
       if (userDoc && Array.isArray(userDoc.disliked_ingredients_v2)) {
-        userDoc.disliked_ingredients_v2.forEach(function(d) {
-          if (d.ingredient_id) v2IngredientIds.add(d.ingredient_id);
+        userDoc.disliked_ingredients_v2.forEach(function (d) {
+          if (d.ingredient_id) {
+            v2IngredientIds.add(String(d.ingredient_id));
+          }
         });
       }
 
-      // Also find Ingredient docs whose allergens_hierarchy.specific_type matches allergy codes
+      // ค้นหา Ingredient ที่ตรงกับรหัสสารก่อภูมิแพ้
       if (allV2Codes.length > 0) {
         try {
           const Ingredient = require("../models/Ingredient");
+
           const matchingIngs = await Ingredient.find({
-            "allergens_hierarchy.specific_type": { $in: allV2Codes },
-          }).select("_id").lean();
-          matchingIngs.forEach(function(ing) { v2IngredientIds.add(ing._id); });
+            "allergens_hierarchy.specific_type": {
+              $in: allV2Codes,
+            },
+          })
+            .select("_id")
+            .lean();
+
+          matchingIngs.forEach(function (ing) {
+            v2IngredientIds.add(String(ing._id));
+          });
         } catch (e) {
           console.log("Ingredient-level filter skipped:", e.message);
         }
       }
 
-      // Build set of disliked ingredient names for name matching
-      const dislikedNames = new Set();
+      // เก็บชื่อวัตถุดิบที่ผู้ใช้ไม่ชอบ
+      const dislikedNames = new Set(
+        dislikedList.map((name) => String(name).trim().toLowerCase()).filter(Boolean)
+      );
+
       if (userDoc && userDoc.disliked_foods) {
-        Object.values(userDoc.disliked_foods).forEach(function(arr) {
-          if (Array.isArray(arr)) arr.forEach(function(n) { dislikedNames.add(String(n).toLowerCase()); });
+        Object.values(userDoc.disliked_foods).forEach(function (arr) {
+          if (Array.isArray(arr)) {
+            arr.forEach(function (name) {
+              if (typeof name === "string" && name.trim()) {
+                dislikedNames.add(name.trim().toLowerCase());
+              }
+            });
+          }
         });
       }
-      // Also add names from disliked_ingredients_v2
+
+      // เพิ่มชื่อจาก disliked_ingredients_v2
       if (userDoc && Array.isArray(userDoc.disliked_ingredients_v2)) {
-        userDoc.disliked_ingredients_v2.forEach(function(d) {
-          if (d.name) dislikedNames.add(d.name.toLowerCase());
+        userDoc.disliked_ingredients_v2.forEach(function (d) {
+          if (d.name && typeof d.name === "string") {
+            dislikedNames.add(d.name.trim().toLowerCase());
+          }
         });
       }
 
-      // Filter foods that contain blocked ingredients
+      // กรองอาหารที่มีวัตถุดิบแพ้หรือวัตถุดิบที่ไม่ชอบ
       if (v2IngredientIds.size > 0 || dislikedNames.size > 0) {
-        filteredFoods = allFoods.filter(function(food) {
-          const ings = food.ingredients || [];
-          for (let i = 0; i < ings.length; i++) {
-            const ingId = ings[i].ingredient_id;
-            const ingName = String(ings[i].name_snap || "").toLowerCase();
+        filteredFoods = allFoods.filter(function (food) {
+          const ingredients = Array.isArray(food.ingredients)
+            ? food.ingredients
+            : [];
 
-            // Check against specific allergy ingredient IDs
-            if (ingId && v2IngredientIds.has(ingId)) {
-              console.log("Blocked (ingredient allergy):", food.name, "→", ingId);
+          for (const ingredient of ingredients) {
+            const ingredientId = ingredient.ingredient_id
+              ? String(ingredient.ingredient_id)
+              : "";
+
+            const ingredientName = String(
+              ingredient.name_snap || ingredient.name || ""
+            )
+              .trim()
+              .toLowerCase();
+
+            // ตรวจสอบ ID ของวัตถุดิบ
+            if (
+              ingredientId &&
+              v2IngredientIds.has(ingredientId)
+            ) {
+              console.log(
+                "Blocked (ingredient ID):",
+                food.name,
+                "→",
+                ingredientId
+              );
               return false;
             }
 
-            // Check against disliked ingredient names
-            if (ingName && dislikedNames.has(ingName)) {
-              console.log("Blocked (disliked ingredient):", food.name, "→", ingName);
+            if (ingredientName && allergyNames.has(ingredientName)) {
+              console.log("Blocked (allergy ingredient name):", food.name, "→", ingredientName);
+              return false;
+            }
+
+            // ตรวจสอบชื่อวัตถุดิบ
+            if (
+              ingredientName &&
+              dislikedNames.has(ingredientName)
+            ) {
+              console.log(
+                "Blocked (disliked ingredient):",
+                food.name,
+                "→",
+                ingredientName
+              );
               return false;
             }
           }
+
           return true;
         });
-        console.log("After ingredient-level filter:", filteredFoods.length, "(was", allFoods.length + ")");
+
+        console.log(
+          "After ingredient-level filter:",
+          filteredFoods.length,
+          "(was",
+          allFoods.length,
+          ")"
+        );
       }
     }
 
-    // ─── Layer 3: Final allergen sweep (catches hierarchy-level matches) ───
-    if (userDoc && Array.isArray(userDoc.allergies_v2) && userDoc.allergies_v2.length > 0) {
+    // ─── Layer 3: Final allergen sweep ───────────────────
+    // ตรวจสอบสารก่อภูมิแพ้จากโครงสร้างข้อมูลอีกครั้ง
+    if (
+      userDoc &&
+      Array.isArray(userDoc.allergies_v2) &&
+      userDoc.allergies_v2.length > 0
+    ) {
       const { checkFoodAllergensSync } = require("../utils/allergenChecker");
+
       const beforeCount = filteredFoods.length;
-      filteredFoods = filteredFoods.filter(function(food) {
-        const w = checkFoodAllergensSync(food, userDoc);
-        return !w.has_allergen_warning;
+
+      filteredFoods = filteredFoods.filter(function (food) {
+        const warning = checkFoodAllergensSync(food, userDoc);
+        return !warning.has_allergen_warning;
       });
-      console.log("After Layer 3 allergen sweep:", filteredFoods.length, "(was", beforeCount + ")");
+
+      console.log(
+        "After Layer 3 allergen sweep:",
+        filteredFoods.length,
+        "(was",
+        beforeCount,
+        ")"
+      );
     }
 
-    if (filteredFoods.length === 0) return res.status(400).json({ success: false, message: "ไม่พบอาหารที่เหมาะสม" });
+    // Hydrate alternate nutrition fields / ingredient-based nutrition before
+    // ranking. Foods without usable calories cannot be sensibly recommended.
+    filteredFoods = await Promise.all(filteredFoods.map(async (food) => {
+      const nutrition = await getNutritionAsync(food);
+      return {
+        ...food,
+        image: food.image || food.image_url || food.photo_url || "",
+        nutrition_per_portion: nutrition,
+      };
+    }));
+    filteredFoods = filteredFoods.filter((food) => getNutrition(food).kcal > 0);
+
+    // หากไม่มีอาหารที่ผ่านเงื่อนไข ให้แจ้งผู้ใช้
+    if (filteredFoods.length === 0) {
+      return res.status(400).json({
+        success: false,
+        message: "ไม่พบอาหารที่เหมาะสม",
+      });
+    }
 
     const createdPlans = [];
+    const foodUsageCounts = new Map();
 
     for (let i = 0; i < planDays; i++) {
       const date = addDays(start_date, i);
-      const shuffled = [...filteredFoods].sort(() => Math.random() - 0.5);
+      const usedFoodsToday = new Set();
 
       // ==================================================
       // Smart food selection: pick foods closest to each
@@ -340,18 +616,12 @@ async function createMealPlans(req, res) {
       const slots = mealSlots.map((slot, idx) => {
         const slotTargetKcal = Math.round(target_kcal * slot.ratio);
 
-        // Pick the food whose kcal is closest to this slot's target
-        let bestFood = shuffled[0];
-        let bestDiff = Infinity;
-
-        for (const candidate of shuffled) {
-          const cKcal = number(candidate?.nutrition_per_portion?.kcal);
-          const diff = Math.abs(cKcal - slotTargetKcal);
-          if (diff < bestDiff) {
-            bestDiff = diff;
-            bestFood = candidate;
-          }
-        }
+        const bestFood = pickDiverseFood(
+          filteredFoods,
+          slotTargetKcal,
+          usedFoodsToday,
+          foodUsageCounts
+        );
 
         const nutrition = getNutrition(bestFood);
 
@@ -436,21 +706,13 @@ async function getPlansByPlanId(req, res) {
     const plans = await DailyPlan.find({ plan_id }).sort({ date: 1 }).lean();
     if (!plans.length) return res.status(404).json({ success: false, message: "ไม่พบแผนอาหาร", plan_id });
 
-    // FIX: Override daily_target_summary ด้วย user targets ปัจจุบัน (Single Source of Truth)
-    const userId = plans[0].user_id;
-    const userDoc = await User.findOne({ user_id: userId }).lean();
-    const liveTarget = calculateDailyNutritionTarget(userDoc);
-    const overriddenPlans = plans.map((p) => ({
-      ...p,
-      daily_target_summary: {
-        kcal: liveTarget.kcal,
-        protein_g: liveTarget.protein_g,
-        carb_g: liveTarget.carb_g,
-        fat_g: liveTarget.fat_g,
-      },
-    }));
-
-    return res.json({ success: true, plan_id, total_days: overriddenPlans.length, plans: overriddenPlans });
+    const plansWithAddonImages = await addLoggedStatusToPlans(plans);
+    return res.json({
+      success: true,
+      plan_id,
+      total_days: plans.length,
+      plans: plansWithAddonImages,
+    });
   } catch (error) {
     return res.status(500).json({ success: false, message: "ไม่สามารถโหลดแผนอาหารได้", error: error.message });
   }
@@ -471,20 +733,14 @@ async function getPlansByUserId(req, res) {
       return res.status(200).json({ success: true, hasPlan: false, plan: null, plans: [] });
     }
 
-    // FIX: Override daily_target_summary ด้วย user targets ปัจจุบัน (Single Source of Truth)
-    const userDoc = await User.findOne({ user_id }).lean();
-    const liveTarget = calculateDailyNutritionTarget(userDoc);
-    const overriddenPlans = plans.map((p) => ({
-      ...p,
-      daily_target_summary: {
-        kcal: liveTarget.kcal,
-        protein_g: liveTarget.protein_g,
-        carb_g: liveTarget.carb_g,
-        fat_g: liveTarget.fat_g,
-      },
-    }));
-
-    return res.json({ success: true, hasPlan: true, plan_id: overriddenPlans[0].plan_id, total_days: overriddenPlans.length, plans: overriddenPlans });
+    const plansWithAddonImages = await addLoggedStatusToPlans(plans);
+    return res.json({
+      success: true,
+      hasPlan: true,
+      plan_id: plans[0].plan_id,
+      total_days: plans.length,
+      plans: plansWithAddonImages,
+    });
   } catch (error) {
     return res.status(500).json({ success: false, message: "ไม่สามารถโหลดแผนอาหารได้", error: error.message });
   }
@@ -505,9 +761,9 @@ async function deletePlanByPlanId(req, res) {
       return res.status(400).json({ success: false, message: "กรุณาระบุ plan_id" });
     }
 
-    // Check if documents exist before deleting
-    const existingCount = await DailyPlan.countDocuments({ plan_id });
-    console.log("🗑️ [BACKEND DELETE] existing documents with plan_id:", existingCount);
+    const existingPlans = await DailyPlan.find({ plan_id }).lean();
+
+    console.log("🗑️ [BACKEND DELETE] existing documents with plan_id:", existingPlans.length);
 
     const result = await DailyPlan.deleteMany({ plan_id });
     console.log("🗑️ [BACKEND DELETE] deletedCount:", result.deletedCount);
@@ -538,7 +794,7 @@ async function replaceMealInPlan(req, res) {
     // ==================================================
 
     if (status && !food_id) {
-      const validStatuses = ["pending", "eaten", "cleared"];
+      const validStatuses = ["pending", "eaten", "skipped", "cleared"];
       if (!validStatuses.includes(status)) {
         return res.status(400).json({ success: false, message: `status ต้องเป็น ${validStatuses.join(", ")}` });
       }
@@ -566,7 +822,16 @@ async function replaceMealInPlan(req, res) {
     if (status && !food_id) {
       dailyPlan.slots[idx].status = status;
       await dailyPlan.save();
-      return res.json({ success: true, message: "อัปเดตสถานะสำเร็จ", updated_plan: dailyPlan });
+      const [updatedPlan] = await addLoggedStatusToPlans([dailyPlan.toObject()]);
+      return res.json({ success: true, message: "อัปเดตสถานะสำเร็จ", updated_plan: updatedPlan });
+    }
+
+    const slot = dailyPlan.slots[idx];
+    if (await isPersistedPlanSlotLocked(dailyPlan, slot)) {
+      return res.status(409).json({
+        success: false,
+        message: "มื้อนี้ถูกล็อก ไม่สามารถเปลี่ยนอาหารได้",
+      });
     }
 
     // ==================================================
@@ -578,12 +843,22 @@ async function replaceMealInPlan(req, res) {
     const newFood = await MasterFood.findById(food_id).lean();
     if (!newFood) return res.status(404).json({ success: false, message: "ไม่พบอาหารที่ต้องการแทนที่" });
 
-    const slot = dailyPlan.slots[idx];
-    const nutrition = getNutrition(newFood);
+    const nutrition = await getNutritionAsync(newFood);
+    if (nutrition.kcal <= 0) {
+      return res.status(400).json({
+        success: false,
+        message: "เมนูนี้ยังไม่มีข้อมูลแคลอรี่เพียงพอสำหรับใช้แทนมื้ออาหาร",
+      });
+    }
+    const normalizedFood = {
+      ...newFood,
+      image: newFood.image || newFood.image_url || newFood.photo_url || "",
+      nutrition_per_portion: nutrition,
+    };
 
     dailyPlan.slots[idx] = {
       ...dailyPlan.slots[idx].toObject(),
-      main_food: mapFood(newFood),
+      main_food: mapFood(normalizedFood),
       current_main_food_id: newFood._id,
       is_swapped: true,
       swap_history: [...(slot.swap_history || []), { from_food_id: slot.current_main_food_id, to_food_id: newFood._id, swapped_at: new Date().toISOString(), reason: "user_replace" }],
@@ -591,9 +866,115 @@ async function replaceMealInPlan(req, res) {
     };
 
     await dailyPlan.save();
-    return res.json({ success: true, message: "แทนที่มื้ออาหารสำเร็จ", updated_plan: dailyPlan });
+    const [updatedPlan] = await addLoggedStatusToPlans([
+      dailyPlan.toObject(),
+    ]);
+    return res.json({ success: true, message: "แทนที่มื้ออาหารสำเร็จ", updated_plan: updatedPlan });
   } catch (error) {
     return res.status(500).json({ success: false, message: "ไม่สามารถแทนที่มื้ออาหารได้", error: error.message });
+  }
+}
+
+async function addMealAddon(req, res) {
+  try {
+    const { planId } = req.params;
+    const { date, slot_index, food_id } = req.body;
+    if (!planId || !date || slot_index === undefined || !food_id) {
+      return res.status(400).json({ success: false, message: "กรุณาระบุ planId, date, slot_index และ food_id" });
+    }
+
+    const dailyPlan = await DailyPlan.findOne({ plan_id: planId, date, plan_status: "active" });
+    if (!dailyPlan) return res.status(404).json({ success: false, message: "ไม่พบแผนอาหารสำหรับวันที่ระบุ" });
+
+    const idx = Number(slot_index);
+    if (!Number.isInteger(idx) || idx < 0 || idx >= dailyPlan.slots.length) {
+      return res.status(400).json({ success: false, message: "slot_index ไม่ถูกต้อง" });
+    }
+
+    const newFood = await MasterFood.findById(food_id).lean();
+    if (!newFood) return res.status(404).json({ success: false, message: "ไม่พบเมนูที่ต้องการเพิ่ม" });
+
+    const slot = dailyPlan.slots[idx];
+    if (await isPersistedPlanSlotLocked(dailyPlan, slot)) {
+      return res.status(409).json({
+        success: false,
+        message: "มื้อนี้ถูกล็อก ไม่สามารถเพิ่มอาหารได้",
+      });
+    }
+    const foodId = String(newFood._id);
+    const currentIds = [slot.main_food?.food_id, ...(slot.addons || []).map((food) => food.food_id)]
+      .filter(Boolean).map(String);
+    if (currentIds.includes(foodId)) {
+      return res.status(409).json({ success: false, message: "เมนูนี้อยู่ในมื้อนี้แล้ว" });
+    }
+
+    const User = require("../models/User");
+    const user = await User.findOne({ user_id: dailyPlan.user_id }).lean();
+    if (user) {
+      const { checkFoodAllergens } = require("../utils/allergenChecker");
+      const warning = await checkFoodAllergens(newFood, user);
+      if (warning.has_allergen_warning) {
+        return res.status(400).json({ success: false, message: "เมนูนี้มีส่วนผสมที่ผู้ใช้แพ้", allergen_warning: warning });
+      }
+    }
+
+    const nutrition = await getNutritionAsync(newFood);
+    if (nutrition.kcal <= 0) {
+      return res.status(400).json({ success: false, message: "เมนูนี้ยังไม่มีข้อมูลแคลอรี่" });
+    }
+
+    slot.addons = slot.addons || [];
+    slot.addons.push(mapFood({
+      ...newFood,
+      image: newFood.image || newFood.image_url || newFood.images?.[0] || "",
+      nutrition_per_portion: nutrition,
+    }));
+    await dailyPlan.save();
+    const [updatedPlan] = await addLoggedStatusToPlans([
+      dailyPlan.toObject(),
+    ]);
+    return res.json({ success: true, message: "เพิ่มเมนูในมื้อสำเร็จ", updated_plan: updatedPlan });
+  } catch (error) {
+    console.error("Add Meal Addon Error:", error);
+    return res.status(500).json({ success: false, message: "ไม่สามารถเพิ่มเมนูในมื้อได้", error: error.message });
+  }
+}
+
+async function deleteMealAddon(req, res) {
+  try {
+    const { planId } = req.params;
+    const { date, slot_index, food_id } = req.body;
+    if (!planId || !date || slot_index === undefined || !food_id) {
+      return res.status(400).json({ success: false, message: "กรุณาระบุ planId, date, slot_index และ food_id" });
+    }
+
+    const dailyPlan = await DailyPlan.findOne({ plan_id: planId, date, plan_status: "active" });
+    if (!dailyPlan) return res.status(404).json({ success: false, message: "ไม่พบแผนอาหารสำหรับวันที่ระบุ" });
+
+    const idx = Number(slot_index);
+    if (!Number.isInteger(idx) || idx < 0 || idx >= dailyPlan.slots.length) {
+      return res.status(400).json({ success: false, message: "slot_index ไม่ถูกต้อง" });
+    }
+
+    const slot = dailyPlan.slots[idx];
+    if (await isPersistedPlanSlotLocked(dailyPlan, slot)) {
+      return res.status(409).json({
+        success: false,
+        message: "มื้อนี้ถูกล็อก ไม่สามารถลบอาหารได้",
+      });
+    }
+    const addonIndex = (slot.addons || []).findIndex((food) => String(food.food_id) === String(food_id));
+    if (addonIndex < 0) return res.status(404).json({ success: false, message: "ไม่พบเมนูเสริมในมื้อนี้" });
+
+    slot.addons.splice(addonIndex, 1);
+    await dailyPlan.save();
+    const [updatedPlan] = await addLoggedStatusToPlans([
+      dailyPlan.toObject(),
+    ]);
+    return res.json({ success: true, message: "ลบเมนูเสริมแล้ว", updated_plan: updatedPlan });
+  } catch (error) {
+    console.error("Delete Meal Addon Error:", error);
+    return res.status(500).json({ success: false, message: "ไม่สามารถลบเมนูเสริมได้", error: error.message });
   }
 }
 
@@ -617,10 +998,20 @@ async function deleteMealFromPlan(req, res) {
       return res.status(400).json({ success: false, message: `mealId ต้องอยู่ระหว่าง 0-${dailyPlan.slots.length - 1}` });
     }
 
+    if (await isPersistedPlanSlotLocked(dailyPlan, dailyPlan.slots[idx])) {
+      return res.status(409).json({
+        success: false,
+        message: "มื้อนี้ถูกล็อก ไม่สามารถลบอาหารได้",
+      });
+    }
+
     dailyPlan.slots[idx] = { ...dailyPlan.slots[idx].toObject(), main_food: null, addons: [], current_main_food_id: null, status: "cleared" };
     await dailyPlan.save();
 
-    return res.json({ success: true, message: "ลบมื้ออาหารสำเร็จ", updated_plan: dailyPlan });
+    const [updatedPlan] = await addLoggedStatusToPlans([
+      dailyPlan.toObject(),
+    ]);
+    return res.json({ success: true, message: "ลบมื้ออาหารสำเร็จ", updated_plan: updatedPlan });
   } catch (error) {
     return res.status(500).json({ success: false, message: "ไม่สามารถลบมื้ออาหารได้", error: error.message });
   }
@@ -632,8 +1023,30 @@ async function deleteMealFromPlan(req, res) {
 
 async function getSafeFoods(req, res) {
   try {
-    const { user_id, exclude_food_id, limit = 20 } = req.query;
-    const limitNum = Math.min(Math.max(Number(limit) || 20, 1), 50);
+    const {
+      user_id,
+      exclude_food_id,
+      q = "",
+      category = "",
+      category_field = "category",
+      category_label = "",
+      limit = 20,
+      target_kcal,
+      kcal_tolerance = 50,
+    } = req.query;
+    const returnAll = String(limit).toLowerCase() === "all";
+    const limitNum = returnAll ? null : Math.min(Math.max(Number(limit) || 20, 1), 50);
+    const searchText = String(q).trim();
+    const hasCalorieTarget =
+      target_kcal !== undefined &&
+      target_kcal !== "" &&
+      Number.isFinite(Number(target_kcal)) &&
+      Number(target_kcal) >= 0;
+    const calorieTarget = hasCalorieTarget ? Number(target_kcal) : null;
+    const calorieTolerance = Math.min(
+      Math.max(Number(kcal_tolerance) || 0, 0),
+      500
+    );
 
     if (!user_id) {
       return res.status(400).json({ success: false, message: "กรุณาระบุ user_id" });
@@ -649,18 +1062,34 @@ async function getSafeFoods(req, res) {
 
     // Build blacklist from allergies_v2
     const allergyV2Codes = [];
+    const allergyNames = new Set();
     const v2IngredientIds = new Set();
     if (Array.isArray(userDoc.allergies_v2)) {
       userDoc.allergies_v2.forEach(function(a) {
-        if (a.code) allergyV2Codes.push(a.code);
-        if (a.ingredient_id) v2IngredientIds.add(a.ingredient_id);
+        if (a.code) allergyV2Codes.push(String(a.code).toLowerCase());
+        if (a.ingredient_id) v2IngredientIds.add(String(a.ingredient_id));
+        if (a.label) allergyNames.add(String(a.label).trim().toLowerCase());
       });
     }
+    // Include legacy categorized allergy data when the profile has not been migrated.
+    if (userDoc.allergies && typeof userDoc.allergies === "object") {
+      Object.values(userDoc.allergies).forEach((values) => {
+        if (!Array.isArray(values)) return;
+        values.forEach((label) => {
+          const normalized = String(label || "").trim();
+          if (!normalized) return;
+          allergyNames.add(normalized.toLowerCase());
+          allergyV2Codes.push(normalized.toLowerCase().replace(/\s+/g, "_"));
+        });
+      });
+    }
+    const hasUserAllergies =
+      allergyV2Codes.length > 0 || allergyNames.size > 0 || v2IngredientIds.size > 0;
 
     // Also block disliked ingredients by ID
     if (Array.isArray(userDoc.disliked_ingredients_v2)) {
       userDoc.disliked_ingredients_v2.forEach(function(d) {
-        if (d.ingredient_id) v2IngredientIds.add(d.ingredient_id);
+        if (d.ingredient_id) v2IngredientIds.add(String(d.ingredient_id));
       });
     }
 
@@ -668,23 +1097,65 @@ async function getSafeFoods(req, res) {
     if (allergyV2Codes.length > 0) {
       try {
         const matchingIngs = await Ingredient.find({
-          "allergens_hierarchy.specific_type": { $in: allergyV2Codes },
+          $or: [
+            { "allergens_hierarchy.specific_type": { $in: allergyV2Codes } },
+            { "allergens_hierarchy.parent_category": { $in: allergyV2Codes } },
+          ],
         }).select("_id").lean();
-        matchingIngs.forEach(function(ing) { v2IngredientIds.add(ing._id); });
+        matchingIngs.forEach(function(ing) { v2IngredientIds.add(String(ing._id)); });
       } catch (e) { /* skip */ }
     }
 
-    // Query: exclude foods with matching allergens_summary codes
+    // allergens_summary is an array of hierarchy objects in the current schema;
+    // use the shared checker after fetching instead of comparing it to strings.
     let query = {};
     const conditions = [];
-    if (allergyV2Codes.length > 0) {
-      conditions.push({ allergens_summary: { $nin: allergyV2Codes } });
+    if (searchText) {
+      const escapedSearch = searchText.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const searchRegex = new RegExp(escapedSearch, "i");
+      conditions.push({
+        $or: [
+          { name: searchRegex },
+          { name_en: searchRegex },
+          { search_keywords: searchRegex },
+        ],
+      });
+    }
+    if (String(category).trim()) {
+      const categoryField = ["category", "category_type", "category_type_label"].includes(String(category_field))
+        ? String(category_field)
+        : "category";
+      const selectedCategory = String(category).trim();
+      const categoryMatches = [
+        { [categoryField]: selectedCategory },
+        // Category data exists in several schema generations. Match the same
+        // selected type across those fields so older MasterFood records remain selectable.
+        { category: selectedCategory },
+        { category_type: selectedCategory },
+        { category_type_label: selectedCategory },
+      ];
+      if (String(category_label).trim()) {
+        categoryMatches.push({ category_type_label: String(category_label).trim() });
+      }
+      conditions.push({ $or: categoryMatches });
     }
     if (conditions.length > 0) {
       query = { $and: conditions };
     }
 
-    let foods = await MasterFood.find(query).sort({ name: 1 }).limit(limitNum * 2).lean();
+    const foodsQuery = MasterFood.find(query).sort({ name: 1 });
+    if (!returnAll) foodsQuery.limit(1000);
+    let foods = await foodsQuery.lean();
+    if (calorieTarget !== null) {
+      foods = foods
+        .map((food) => ({ food, nutrition: getNutrition(food) }))
+        .filter((entry) => entry.nutrition.kcal > 0)
+        .sort((a, b) =>
+          Math.abs(a.nutrition.kcal - calorieTarget) - Math.abs(b.nutrition.kcal - calorieTarget) ||
+          String(a.food.name || "").localeCompare(String(b.food.name || ""))
+        )
+        .map((entry) => entry.food);
+    }
 
     // Build set of disliked ingredient names for name matching
     const dislikedNames = new Set();
@@ -700,12 +1171,13 @@ async function getSafeFoods(req, res) {
     }
 
     // Ingredient-level filter (allergen IDs + disliked IDs + disliked names)
-    if (v2IngredientIds.size > 0 || dislikedNames.size > 0) {
+    if (v2IngredientIds.size > 0 || dislikedNames.size > 0 || allergyNames.size > 0) {
       foods = foods.filter(function(food) {
         const ings = food.ingredients || [];
         return !ings.some(function(ing) {
-          if (ing.ingredient_id && v2IngredientIds.has(ing.ingredient_id)) return true;
-          if (ing.name && dislikedNames.has(ing.name.toLowerCase())) return true;
+          if (ing.ingredient_id && v2IngredientIds.has(String(ing.ingredient_id))) return true;
+          const name = String(ing.name_snap || ing.name || "").trim().toLowerCase();
+          if (name && (dislikedNames.has(name) || allergyNames.has(name))) return true;
           return false;
         });
       });
@@ -717,18 +1189,83 @@ async function getSafeFoods(req, res) {
     }
 
     // Final check with full allergen checker
+    const foodIngredientIds = [...new Set(foods.flatMap((food) => (food.ingredients || []).map((ing) => ing.ingredient_id).filter(Boolean).map(String)))];
+    const ingredientCache = {};
+    if (foodIngredientIds.length) {
+      const ingredientDocs = await Ingredient.find({ _id: { $in: foodIngredientIds } }).lean();
+      ingredientDocs.forEach((doc) => { ingredientCache[String(doc._id)] = doc; });
+    }
     const safeFoods = [];
-    for (let i = 0; i < foods.length && safeFoods.length < limitNum; i++) {
-      const warning = checkFoodAllergensSync(foods[i], userDoc);
-      if (!warning.has_allergen_warning) {
-        safeFoods.push(mapFoodForResponse(foods[i]));
+    for (let i = 0; i < foods.length; i++) {
+      const hasAllergenConflict = hasUserAllergies &&
+        checkFoodAllergensSync(foods[i], userDoc, ingredientCache).has_allergen_warning;
+      if (!hasAllergenConflict) {
+        const nutrition = await getNutritionAsync(foods[i]);
+        if (nutrition.kcal > 0) {
+          safeFoods.push(mapFoodForResponse(foods[i], nutrition));
+        }
       }
     }
 
-    return res.json({ success: true, count: safeFoods.length, foods: safeFoods });
+    if (calorieTarget === null) {
+      const limitedFoods = returnAll ? safeFoods : safeFoods.slice(0, limitNum);
+      return res.json({
+        success: true,
+        count: limitedFoods.length,
+        foods: limitedFoods,
+        allergy_filters: [...new Set([...(userDoc.allergies_v2 || []).map((a) => a.label).filter(Boolean), ...[...(userDoc.allergies ? Object.values(userDoc.allergies) : [])].flat().filter(Boolean)])],
+      });
+    }
+
+    const inRangeFoods = safeFoods.filter((food) => {
+      const kcal = Number(food?.nutrition_per_portion?.kcal ?? food?.kcal ?? 0);
+      return Math.abs(kcal - calorieTarget) <= calorieTolerance;
+    });
+    const hasRangeMatches = inRangeFoods.length > 0;
+    const calorieFilteredFoods = hasRangeMatches ? inRangeFoods : safeFoods;
+    const foodsToReturn = returnAll
+      ? calorieFilteredFoods
+      : calorieFilteredFoods.slice(0, limitNum);
+
+    return res.json({
+      success: true,
+      count: foodsToReturn.length,
+      foods: foodsToReturn,
+      allergy_filters: [...new Set([...(userDoc.allergies_v2 || []).map((a) => a.label).filter(Boolean), ...[...(userDoc.allergies ? Object.values(userDoc.allergies) : [])].flat().filter(Boolean)])],
+      calorie_filter: {
+        target_kcal: calorieTarget,
+        tolerance: calorieTolerance,
+        has_matches: hasRangeMatches,
+      },
+    });
   } catch (error) {
     console.error("Get Safe Foods Error:", error);
     return res.status(500).json({ success: false, message: "ไม่สามารถดึงอาหารปลอดภัยได้", error: error.message });
+  }
+}
+
+async function getFoodCategories(req, res) {
+  try {
+    const rows = await MasterFood.find({ is_active: { $ne: false } })
+      .select("category category_type category_type_label")
+      .lean();
+    const thaiLabels = {
+      single_dish: "จานเดียว", main_dish: "จานหลัก", side_dish: "เครื่องเคียง",
+      drink: "เครื่องดื่ม", dessert: "ของหวาน", snack: "ของว่าง",
+      fried: "ผัดทอด", stir_fried: "ผัดทอด", soup: "ต้มแกง", curry: "ต้มแกง",
+    };
+    const options = rows.map((row) => {
+      const value = String(row.category_type || row.category || "").trim();
+      if (!value) return null;
+      const label = String(row.category_type_label || thaiLabels[value.toLowerCase()] || row.category || value).trim();
+      return { field: row.category_type ? "category_type" : "category", value, label };
+    }).filter(Boolean);
+    const unique = [...new Map(options.map((item) => [`${item.field}:${item.value}`, item])).values()]
+      .sort((a, b) => a.label.localeCompare(b.label, "th"));
+    return res.json({ success: true, categories: unique });
+  } catch (error) {
+    console.error("Get Food Categories Error:", error);
+    return res.status(500).json({ success: false, message: "ไม่สามารถโหลดหมวดหมู่อาหารได้", error: error.message });
   }
 }
 
@@ -820,7 +1357,7 @@ async function searchFoods(req, res) {
     foods = foods.filter(function(f) { return !hasDislikedIngredient(f); });
 
     const results = foods.map(function(f) {
-      const mapped = mapFoodForResponse(f);
+      const mapped = mapFoodForResponse(f, getNutrition(f));
       if (userDoc) mapped.allergen_warning = checkFoodAllergensSync(f, userDoc);
       return mapped;
     });
@@ -831,16 +1368,19 @@ async function searchFoods(req, res) {
   }
 }
 
-function mapFoodForResponse(f) {
+function mapFoodForResponse(f, nutritionOverride) {
+  const image = f.image || f.image_url || f.photo_url || f.thumbnail_url || f.images?.[0] || "";
+  const nutrition = nutritionOverride || getNutrition(f);
   return {
     _id: f._id, name: f.name || "", name_en: f.name_en || "",
-    category: f.category || "", image: f.image || "",
-    nutrition_per_portion: f.nutrition_per_portion || {},
+    category: f.category || "", image, image_url: image,
+    nutrition_per_portion: nutrition,
     allergens: f.allergens || [], portion: f.portion || null,
     ingredients: f.ingredients || [],
     // v2 fields
     allergens_summary: f.allergens_summary || [],
     category_type: f.category_type || "",
+    category_type_label: f.category_type_label || "",
     portion_reference: f.portion_reference || null,
   };
 }
@@ -862,6 +1402,10 @@ async function deletePlanDay(req, res) {
       return res.status(400).json({ success: false, message: "กรุณาระบุ date" });
     }
 
+    const plan = await DailyPlan.findOne({ plan_id, date }).lean();
+    if (!plan) {
+      return res.status(404).json({ success: false, message: "ไม่พบข้อมูลแผนอาหารสำหรับวันที่ระบุ", plan_id, date });
+    }
     const result = await DailyPlan.deleteMany({ plan_id, date });
 
     if (result.deletedCount === 0) {
@@ -930,8 +1474,11 @@ module.exports = {
   deletePlanByPlanId,
   deletePlanDay,
   replaceMealInPlan,
+  addMealAddon,
+  deleteMealAddon,
   deleteMealFromPlan,
   searchFoods,
   getSafeFoods,
+  getFoodCategories,
   getFoodById,
 };

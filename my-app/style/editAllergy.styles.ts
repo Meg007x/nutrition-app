@@ -1,6 +1,6 @@
-import { StyleSheet } from "react-native";
+﻿import { StyleSheet } from "react-native";
 
-export const ORANGE = "#DF9226";
+export const ORANGE = "#F5A400";
 export const ORANGE_LIGHT = "#EBA032";
 export const BG = "#F5F5F5";
 export const DARK = "#C67A1A";
@@ -17,6 +17,14 @@ export const styles = StyleSheet.create({
   content: { padding: 16, flexGrow: 1 },
   sectionTitle: { fontSize: 17, color: "#222222", fontFamily: FONT_BOLD, marginBottom: 12 },
   sectionSubtitle: { fontSize: 13, color: "#999999", fontFamily: FONT_REGULAR, marginBottom: 16, marginTop: -6 },
+  progressTrack: { height: 6, backgroundColor: "#D8D0C0", borderRadius: 8, marginTop: 12, overflow: "hidden" },
+  progressFill: { width: "75%", height: "100%", backgroundColor: ORANGE, borderRadius: 8 },
+  groupList: { flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", rowGap: 12 },
+  groupCard: { width: "49%", height: 80, position: "relative", paddingVertical: 10, paddingHorizontal: 8, borderWidth: 1.2, borderColor: "#E0E0E0", borderRadius: 14, backgroundColor: "#FFFFFF", alignItems: "center", justifyContent: "center" },
+  groupInfo: { position: "absolute", left: 8, right: 28, top: 0, bottom: 0, alignItems: "center", justifyContent: "center" },
+  groupName: { width: "100%", fontFamily: FONT_BOLD, fontSize: 14, lineHeight: 19, color: "#333333", textAlign: "center" },
+  groupHint: { marginTop: 4, fontFamily: FONT_REGULAR, fontSize: 10, lineHeight: 15, color: "#777777", textAlign: "center" },
+  groupRight: { position: "absolute", right: 7, top: 0, bottom: 0, justifyContent: "center", alignItems: "center" },
   categoryCard: { backgroundColor: "#FFFFFF", borderRadius: 14, borderWidth: 1, borderColor: "#E8E8E8", marginBottom: 10, overflow: "hidden" },
   categoryCardExpanded: { borderColor: ORANGE },
   categoryHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingVertical: 14, paddingHorizontal: 16 },
@@ -62,6 +70,22 @@ export const styles = StyleSheet.create({
   emptyText: { fontSize: 15, color: "#999999", fontFamily: FONT_REGULAR, marginTop: 12, textAlign: "center" },
   searchWrap: { flexDirection: "row", alignItems: "center", backgroundColor: "#FFFFFF", borderRadius: 12, borderWidth: 1, borderColor: "#E8E8E8", paddingHorizontal: 12, marginBottom: 12 },
   searchInput: { flex: 1, paddingVertical: 10, fontSize: 14, color: "#222222", fontFamily: FONT_REGULAR },
+  customInputRow: { flexDirection: "row", alignItems: "center", gap: 8, marginTop: 12, marginBottom: 16 },
+  customInput: { flex: 1, minWidth: 0, backgroundColor: "#FFFFFF", borderWidth: 1, borderColor: "#DDDDDD", borderRadius: 12, paddingHorizontal: 12, paddingVertical: 10, fontSize: 14, color: "#222222", fontFamily: FONT_REGULAR },
+  addBtnSmall: { backgroundColor: ORANGE, borderRadius: 12, paddingHorizontal: 14, paddingVertical: 10, justifyContent: "center", alignItems: "center" },
+  addBtnSmallText: { color: "#FFFFFF", fontSize: 14, fontFamily: FONT_BOLD },
+  summaryBox: { marginTop: 8, backgroundColor: "#FFF8EC", borderRadius: 14, borderWidth: 1, borderColor: "#F0D3A3", padding: 14 },
+  summaryHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: 6 },
+  summaryTitle: { fontSize: 15, color: "#6B5A3D", fontFamily: FONT_BOLD },
+  clearAllText: { fontSize: 13, color: "#A66B00", fontFamily: FONT_BOLD },
+  selectedItems: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
+  selectedItem: { flexDirection: "row", alignItems: "center", gap: 4, paddingVertical: 7, paddingHorizontal: 10, borderRadius: 20, borderWidth: 1.5, borderColor: ORANGE, backgroundColor: "#FFF1D6" },
+  selectedItemText: { fontSize: 13, color: "#6B5A3D", fontFamily: FONT_BOLD },
+  summaryText: { fontSize: 14, color: "#333333", lineHeight: 20, fontFamily: FONT_REGULAR },
+  buttonRow: { flexDirection: "row", gap: 12, marginTop: 24 },
+  backButton: { flex: 1, alignItems: "center", justifyContent: "center", paddingVertical: 14, borderRadius: 12, borderWidth: 1, borderColor: "#CCCCCC", backgroundColor: "#FFFFFF" },
+  backText: { fontFamily: FONT_BOLD, color: "#555555", fontSize: 15 },
+  saveText: { color: "#FFFFFF", fontSize: 16, fontFamily: FONT_BOLD },
   loadingContainer: { flex: 1, justifyContent: "center", alignItems: "center" },
   noneText: { fontSize: 13, color: "#999999", fontFamily: FONT_REGULAR, paddingVertical: 4 },
   categoryGroupHeader: { fontSize: 13, color: DARK, fontFamily: FONT_BOLD, marginBottom: 6, marginTop: 8 },
@@ -86,4 +110,5 @@ export const styles = StyleSheet.create({
   summaryChipText: { fontSize: 13, color: "#000000", fontFamily: FONT_REGULAR },
   summaryChipSelected: { backgroundColor: "#FFFFFF", borderRadius: 20, borderWidth: 1.5, borderColor: "#DCDCDC" },
   summaryChipTextSelected: { color: "#000000", fontFamily: FONT_REGULAR },
+
 });

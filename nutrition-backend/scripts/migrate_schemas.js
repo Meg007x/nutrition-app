@@ -10,6 +10,7 @@
 
 const mongoose = require("mongoose");
 const dns = require("dns");
+const { calculateTargetCalories } = require("../utils/calorieTargets");
 require("dotenv").config({ path: require("path").join(__dirname, "..", ".env") });
 
 // Force public DNS to resolve MongoDB SRV (same workaround as config/db.js)
@@ -196,15 +197,7 @@ async function migrateUserTargets() {
     var hg = doc.health_goals || {};
     var tdee = Number(hg.tdee_target_kcal) || 0;
     var protein = Number(hg.protein_target_g) || 0;
-    var goal = String(hg.primary_goal || '').trim();
-
-    // Apply goal-based calorie adjustment
-    var targetCalories = tdee;
-    if (goal === 'ลดน้ำหนัก' || goal === 'lose_weight' || goal === 'ลดน้ำหนัก/ลดไขมัน') {
-      targetCalories = Math.max(1000, Math.round(tdee - 300));
-    } else if (goal === 'เพิ่มกล้ามเนื้อ' || goal === 'build_muscle' || goal === 'gain_weight') {
-      targetCalories = Math.round(tdee + 200);
-    }
+    var targetCalories = calculateTargetCalories(tdee, hg.primary_goal);
     var targetCarbG = targetCalories > 0 ? Math.round((targetCalories * 0.5) / 4) : 0;
     var targetFatG  = targetCalories > 0 ? Math.round((targetCalories * 0.25) / 9) : 0;
 

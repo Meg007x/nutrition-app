@@ -7,6 +7,7 @@ import {
   Modal,
   Pressable,
   FlatList,
+  ScrollView,
   NativeSyntheticEvent,
   NativeScrollEvent,
 } from "react-native";
@@ -14,7 +15,6 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { router } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { useRegister } from "../../context/register-context";
-import { Brand } from "../../constants/theme";
 import styles, { 
   ORANGE, 
   BG, 
@@ -84,7 +84,7 @@ export default function RegisterStep3Screen() {
       return { text: "ปกติ", color: "#62FF00" };
     }
     if (bmi < 25) {
-      return { text: "น้ำหนักเกิน", color: Brand.primary };
+      return { text: "น้ำหนักเกิน", color: "#F5A400" };
     }
     return { text: "อ้วน", color: "#E74C3C" };
   }, [bmi]);
@@ -172,7 +172,11 @@ export default function RegisterStep3Screen() {
         <Text style={styles.headerBarText}>ลงทะเบียนผู้ใช้งาน</Text>
       </View>
 
-      <View style={styles.content}>
+      <ScrollView
+        style={styles.content}
+        contentContainerStyle={styles.contentContainer}
+        showsVerticalScrollIndicator={false}
+      >
         <View style={styles.titleRow}>
           <Text style={styles.stepTitle}>3.น้ำหนัก</Text>
 
@@ -292,7 +296,7 @@ export default function RegisterStep3Screen() {
             <Text style={styles.nextButtonText}>ถัดไป</Text>
           </TouchableOpacity>
         </View>
-      </View>
+      </ScrollView>
 
       <Modal visible={showInfoModal} transparent animationType="fade">
         <Pressable
@@ -321,4 +325,3 @@ export default function RegisterStep3Screen() {
     </SafeAreaView>
   );
 }
-
