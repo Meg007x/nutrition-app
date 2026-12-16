@@ -269,7 +269,7 @@ function readDailyCount(): number {
 // MAIN COMPONENT
 // =========================================================================
 export default function AdminStudio({
-  apiBaseUrl = "http://localhost:3000",
+  apiBaseUrl = "https://nutrition-backend-uary.onrender.com",
   currentAdminId = "admin_root",
 }: AdminStudioProps) {
   const { width } = useWindowDimensions();
@@ -1898,6 +1898,7 @@ export default function AdminStudio({
                             style={{
                               flexDirection: "row",
                               justifyContent: "space-between",
+
                               alignItems: "center",
                               paddingVertical: 4,
                               paddingHorizontal: 2,
@@ -1944,7 +1945,8 @@ export default function AdminStudio({
                                   m.filename === currentMenuFile && styles.groupCardActiveMenu,
                                   isDirty && styles.groupCardDirty,
                                 ]}
-                                onPress={() => selectMenuToEdit(m.filename)}
+                                onPress={() => selectMenuToEdit(m.filename)
+                                }
                               >
                                 <View style={styles.groupTitleRow}>
                                   <Text style={styles.groupTitleText}>{displayName}</Text>
@@ -3076,10 +3078,7 @@ export default function AdminStudio({
                                     return (
                                       <TouchableOpacity
                                         key={k}
-                                        style={[
-                                          styles.selectChip,
-                                          active && styles.selectChipActive,
-                                        ]}
+                                        style={[styles.selectChip, active && styles.selectChipActive]}
                                         onPress={() => {
                                           const firstSub =
                                             Object.keys(ingCategories[k]?.subs || {})[0] || "misc";
@@ -3115,10 +3114,7 @@ export default function AdminStudio({
                                     return (
                                       <TouchableOpacity
                                         key={sk}
-                                        style={[
-                                          styles.selectChip,
-                                          active && styles.selectChipActive,
-                                        ]}
+                                        style={[styles.selectChip, active && styles.selectChipActive]}
                                         onPress={() =>
                                           updateIngBatchItem(idx, (it) => ({
                                             ...it,
@@ -3636,7 +3632,7 @@ export default function AdminStudio({
                         onPress={() => approveSubmission(s.filename, s.item_type, false)}
                       >
                         <Text style={[styles.btnText, styles.btnInfoSoftText, { fontSize: 11 }]}>
-                          อนุมัติ+แก้เพิ่ม
+                          อนุมัติเพิ่มเติม
                         </Text>
                       </TouchableOpacity>
                       <TouchableOpacity
@@ -4605,9 +4601,7 @@ export default function AdminStudio({
                           <TouchableOpacity
                             key={sk}
                             style={[styles.selectChip, active && styles.selectChipActive]}
-                            onPress={() =>
-                              setDrawerIngData({ ...drawerIngData, sub_category: sk })
-                            }
+                            onPress={() => setDrawerIngData({ ...drawerIngData, sub_category: sk })}
                           >
                             <Text
                               style={[
@@ -4964,26 +4958,9 @@ export default function AdminStudio({
                 borderBottomColor: COLORS.border,
               }}
             >
-              <View style={{ flex: 1 }}>
-                <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
-                  <Text style={{ fontSize: 16, fontWeight: "700", color: "#4c1d95" }}>
-                    จัดการสิทธิ์ผู้ดูแลระบบ (Admin Management)
-                  </Text>
-                  <View
-                    style={[
-                      styles.badge,
-                      { backgroundColor: "#f5f3ff", borderColor: "#c4b5fd" },
-                    ]}
-                  >
-                    <Text style={[styles.badgeText, { color: "#5b21b6" }]}>
-                      {adminDataSource}
-                    </Text>
-                  </View>
-                </View>
-                <Text style={{ fontSize: 12, color: COLORS.muted, marginTop: 3 }}>
-                  บัญชีที่ถูกตั้งเป็น role: admin เมื่อเข้าสู่ระบบหน้าหลักจะถูกพามาที่หน้านี้ทันที
-                </Text>
-              </View>
+              <Text style={{ fontSize: 15, fontWeight: "700" }}>
+                จัดการสิทธิ์ผู้ดูแลระบบ (Admin Management)
+              </Text>
               <TouchableOpacity
                 style={[styles.btn, styles.btnGhost, { paddingVertical: 4, paddingHorizontal: 8 }]}
                 onPress={() => setAdminModalOpen(false)}

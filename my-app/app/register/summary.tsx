@@ -18,7 +18,7 @@ import { calculateTargetCalories } from "../../utils/calorieTargets";
 const API_BASE_URL =
   process.env.EXPO_PUBLIC_API_URL ||
   process.env.EXPO_PUBLIC_API_BASE_URL ||
-  "http://localhost:3000";
+  "https://nutrition-backend-uary.onrender.com";
 
 type BmiStatus = {
   label: string;
