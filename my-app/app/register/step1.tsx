@@ -28,7 +28,7 @@ WebBrowser.maybeCompleteAuthSession();
 const API_BASE_URL =
   process.env.EXPO_PUBLIC_API_URL ||
   process.env.EXPO_PUBLIC_API_BASE_URL ||
-  "http://localhost:3000";
+  "https://nutrition-backend-uary.onrender.com";
 
 const googleDiscovery = {
   authorizationEndpoint: "https://accounts.google.com/o/oauth2/v2/auth",
