@@ -126,6 +126,9 @@ interface SubmissionItem {
   name: string;
   name_en?: string;
   category_type?: string;
+  category_group?: string;
+  sub_category?: string;
+  serving_base?: { qty: number; unit: string };
   nutrition_per_100g?: {
     kcal?: number;
     protein_g?: number;
@@ -133,10 +136,37 @@ interface SubmissionItem {
     fat_g?: number;
   };
   ingredients?: string[];
+  allergens_summary?: AllergenRule[];
+  keywords?: string[] | string;
   images?: string[];
   submitted_by?: string;
   submitted_at?: string;
   duplicate_check?: DuplicateCheck;
+}
+
+interface SubmissionEditDraft {
+  name: string;
+  name_en: string;
+  category_type: string;
+  ingredients: string[];
+  newIngText: string;
+  showAutocomplete: boolean;
+  allergens_summary: AllergenRule[];
+  images: string[];
+  category_group: string;
+  sub_category: string;
+  serving_qty: string;
+  serving_unit: string;
+  kcal: string;
+  protein_g: string;
+  carb_g: string;
+  fat_g: string;
+  keywords: string;
+}
+
+interface SubmissionReplyItem {
+  message: string;
+  created_at: string;
 }
 
 interface ImportPreviewItem {
@@ -247,6 +277,7 @@ const TABLE_PAGE_SIZE = 25;
 const MENU_DRAFT_KEY = "unified_menu_drafts_v1";
 const ING_DRAFT_KEY = "unified_ing_drafts_v1";
 const DAILY_QUEST_KEY = "unified_daily_quest";
+const SUB_REPLIES_KEY = "unified_sub_replies_v1";
 
 const FALLBACK_THUMB =
   "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='44' height='44'><rect width='44' height='44' fill='%23e5e7eb'/></svg>";
@@ -409,6 +440,18 @@ export default function AdminStudio({
   const [simSubFat, setSimSubFat] = useState("3");
   const [simSubIngs, setSimSubIngs] = useState("");
   const [simSubImg, setSimSubImg] = useState("");
+
+  const [expandedSubs, setExpandedSubs] = useState<Record<string, boolean>>({});
+  const [subEdits, setSubEdits] = useState<Record<string, SubmissionEditDraft>>({});
+  const [replyTarget, setReplyTarget] = useState<SubmissionItem | null>(null);
+  const [replyText, setReplyText] = useState("");
+  const [subReplies, setSubReplies] = useState<Record<string, SubmissionReplyItem[]>>(() => {
+    try {
+      return JSON.parse(getStorageItem(SUB_REPLIES_KEY) || "{}");
+    } catch {
+      return {};
+    }
+  });
 
   // =========================================================================
   // WORKSPACE 4: MONGODB SYNC STATE
@@ -844,6 +887,45 @@ export default function AdminStudio({
     }
   };
 
+  const deleteMenu = (filename: string, menuName: string, onSuccess?: () => void) => {
+    showConfirm(
+      "ยืนยันลบเมนูถาวร",
+      `ยืนยันลบเมนู "${menuName}" ออกจากระบบใช่หรือไม่?\n(การกระทำนี้ไม่สามารถกู้คืนได้)`,
+      async () => {
+        try {
+          const res = await fetch(api(`/api/menu/${encodeURIComponent(filename)}`), {
+            method: "DELETE",
+          });
+          if (res.ok) {
+            updateMenuDrafts((prev) => {
+              const next = { ...prev };
+              delete next[filename];
+              return next;
+            });
+            if (filename === currentMenuFile) setCurrentMenuFile("");
+            onSuccess?.();
+            showToast("ลบเมนูเรียบร้อย", `ลบ "${menuName}" ออกจากระบบแล้ว`);
+            await refreshMenusData();
+          } else {
+            let errDetail = "ไม่สามารถลบเมนูได้";
+            try {
+              const data = await res.json();
+              errDetail = data.detail || data.message || errDetail;
+            } catch {
+              // ignore json parse error
+            }
+            showAlert(
+              "ยังลบเมนูบนเซิร์ฟเวอร์ไม่สำเร็จ",
+              `${errDetail} (HTTP ${res.status})\nหมายเหตุ: ฝั่ง Backend ต้องมี Endpoint DELETE /api/menu/:filename เพื่อลบออกจากระบบจริง`
+            );
+          }
+        } catch (err) {
+          showAlert("ผิดพลาด", `เกิดข้อผิดพลาดในการเชื่อมต่อ: ${err}`);
+        }
+      }
+    );
+  };
+
   const convertMenuToIngredient = (filename: string) => {
     showConfirm(
       "ยืนยันแปลงเป็นวัตถุดิบ",
@@ -1057,18 +1139,177 @@ export default function AdminStudio({
   // =========================================================================
   // USER SUBMISSIONS HANDLERS
   // =========================================================================
+  const createSubmissionDraft = (s: SubmissionItem): SubmissionEditDraft => {
+    const firstMain = Object.keys(ingCategories)[0] || "others_group";
+    const curMain =
+      s.category_group && ingCategories[s.category_group] ? s.category_group : firstMain;
+    const firstSub = Object.keys(ingCategories[curMain]?.subs || {})[0] || "misc";
+    const nut = s.nutrition_per_100g || {};
+    const sb = s.serving_base || { qty: 100, unit: "g" };
+    const existingCats = new Set((s.allergens_summary || []).map((a) => a.parent_category));
+    const imgs = Array.isArray(s.images) ? s.images : [];
+    const ings = Array.isArray(s.ingredients)
+      ? s.ingredients
+          .map((i) => (typeof i === "string" ? i : (i as any)?.name || ""))
+          .filter(Boolean)
+      : [];
+    const kws = Array.isArray(s.keywords) ? s.keywords.join(", ") : s.keywords || "";
+
+    return {
+      name: s.name || "",
+      name_en: s.name_en || "",
+      category_type: s.category_type || (menuCategories[0]?.type ?? ""),
+      ingredients: ings,
+      newIngText: "",
+      showAutocomplete: false,
+      allergens_summary: allergenRules.filter((r) => existingCats.has(r.parent_category)),
+      images: [imgs[0] || "", imgs[1] || "", imgs[2] || ""],
+      category_group: curMain,
+      sub_category: s.sub_category || firstSub,
+      serving_qty: String(sb.qty ?? 100),
+      serving_unit: sb.unit || "g",
+      kcal: String(nut.kcal ?? 0),
+      protein_g: String(nut.protein_g ?? 0),
+      carb_g: String(nut.carb_g ?? 0),
+      fat_g: String(nut.fat_g ?? 0),
+      keywords: kws,
+    };
+  };
+
+  const toggleExpandSubmission = (s: SubmissionItem) => {
+    const nextOpen = !expandedSubs[s.filename];
+    if (nextOpen && !subEdits[s.filename]) {
+      setSubEdits((ePrev) => ({
+        ...ePrev,
+        [s.filename]: createSubmissionDraft(s),
+      }));
+    }
+    setExpandedSubs((prev) => ({ ...prev, [s.filename]: nextOpen }));
+  };
+
+  const updateSubEdit = (
+    filename: string,
+    s: SubmissionItem,
+    updater: (draft: SubmissionEditDraft) => SubmissionEditDraft
+  ) => {
+    setSubEdits((prev) => {
+      const base = prev[filename] ?? createSubmissionDraft(s);
+      return { ...prev, [filename]: updater(base) };
+    });
+  };
+
+  const getSubAutocomplete = (query: string) => {
+    const q = query.trim().toLowerCase();
+    if (!q) return [];
+    const prefix = ingLookupList.filter((i) => i.name.toLowerCase().startsWith(q));
+    const contains = ingLookupList.filter(
+      (i) => !i.name.toLowerCase().startsWith(q) && i.name.toLowerCase().includes(q)
+    );
+    return [...prefix, ...contains].slice(0, 12);
+  };
+
+  const openReplyModal = (s: SubmissionItem) => {
+    setReplyTarget(s);
+    setReplyText("");
+  };
+
+  const saveSubmissionReply = (alsoReject = false) => {
+    if (!replyTarget) return;
+    const msg = replyText.trim();
+    if (!msg) return showAlert("แจ้งเตือน", "กรุณาพิมพ์ข้อความตอบกลับก่อนบันทึกครับ");
+
+    const entry: SubmissionReplyItem = {
+      message: msg,
+      created_at: new Date().toLocaleString("th-TH"),
+    };
+    const nextMap: Record<string, SubmissionReplyItem[]> = {
+      ...subReplies,
+      [replyTarget.filename]: [...(subReplies[replyTarget.filename] || []), entry],
+    };
+    setSubReplies(nextMap);
+    setStorageItem(SUB_REPLIES_KEY, JSON.stringify(nextMap));
+
+    const targetFilename = replyTarget.filename;
+    const targetName = replyTarget.name;
+    setReplyText("");
+    setReplyTarget(null);
+
+    if (alsoReject) {
+      showToast("บันทึกข้อความตอบกลับแล้ว", `กำลังปฏิเสธรายการ "${targetName}"`);
+      rejectSubmission(targetFilename);
+    } else {
+      showToast(
+        "บันทึกข้อความตอบกลับแล้ว",
+        `เก็บข้อความสำหรับ "${targetName}" ไว้ในเครื่อง (รอเชื่อม API ในอนาคต)`
+      );
+    }
+  };
+
   const approveSubmission = async (
     filename: string,
     targetType: "menu" | "ingredient",
     autoCurate: boolean
   ) => {
+    const draft = subEdits[filename];
+    const updatedPayload = draft
+      ? targetType === "menu"
+        ? {
+            name: draft.name.trim(),
+            name_en: draft.name_en.trim(),
+            category_type: draft.category_type,
+            category_type_label:
+              menuCategories.find((c) => c.type === draft.category_type)?.label || "",
+            ingredients: draft.ingredients,
+            allergens_summary: draft.allergens_summary,
+            images: draft.images.map((u) => u.trim()).filter(Boolean),
+          }
+        : {
+            name: draft.name.trim(),
+            name_en: draft.name_en.trim(),
+            category_group: draft.category_group,
+            category_group_label: ingCategories[draft.category_group]?.label || "",
+            sub_category: draft.sub_category,
+            sub_category_label:
+              ingCategories[draft.category_group]?.subs[draft.sub_category] || "",
+            serving_base: {
+              qty: parseFloat(draft.serving_qty) || 0,
+              unit: draft.serving_unit || "g",
+            },
+            nutrition_per_100g: {
+              kcal: parseFloat(draft.kcal) || 0,
+              protein_g: parseFloat(draft.protein_g) || 0,
+              carb_g: parseFloat(draft.carb_g) || 0,
+              fat_g: parseFloat(draft.fat_g) || 0,
+            },
+            keywords: draft.keywords
+              .split(",")
+              .map((k) => k.trim())
+              .filter(Boolean),
+          }
+      : undefined;
+
     const res = await fetch(api("/api/submissions/approve"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ filename, target_type: targetType, auto_curate: autoCurate }),
+      body: JSON.stringify({
+        filename,
+        target_type: targetType,
+        auto_curate: autoCurate,
+        ...(updatedPayload ? { updated_data: updatedPayload } : {}),
+      }),
     });
     if (res.ok) {
       const data = await res.json();
+      setExpandedSubs((prev) => {
+        const next = { ...prev };
+        delete next[filename];
+        return next;
+      });
+      setSubEdits((prev) => {
+        const next = { ...prev };
+        delete next[filename];
+        return next;
+      });
       await Promise.all([refreshSubmissionsData(), refreshMenusData(), refreshIngredientsData()]);
 
       if (!autoCurate) {
@@ -1094,6 +1335,16 @@ export default function AdminStudio({
     showConfirm("ยืนยันการลบ", "ยืนยันปฏิเสธและลบคำร้องนี้ทิ้งใช่หรือไม่?", async () => {
       const res = await fetch(api(`/api/submissions/${filename}`), { method: "DELETE" });
       if (res.ok) {
+        setExpandedSubs((prev) => {
+          const next = { ...prev };
+          delete next[filename];
+          return next;
+        });
+        setSubEdits((prev) => {
+          const next = { ...prev };
+          delete next[filename];
+          return next;
+        });
         showToast("ลบคำร้องเรียบร้อย", filename);
         await refreshSubmissionsData();
       }
@@ -1737,14 +1988,10 @@ export default function AdminStudio({
                     { color: menuSubTab === "excluded" ? "#ffffff" : "#991b1b" },
                   ]}
                 >
-                  ไม่เอา / ซ่อนไว้ ({menuStats.excluded})
+                  ไม่เอา ({menuStats.excluded})
                 </Text>
               </TouchableOpacity>
             </View>
-
-            <Text style={{ fontSize: 12, fontWeight: "600", color: COLORS.catMenu }}>
-              เสร็จสมบูรณ์: {menuStats.completed} / {menuStats.totalActive} เมนู ({menuStats.pct}%)
-            </Text>
           </View>
 
           {menuSubTab === "pending" ? (
@@ -1898,7 +2145,6 @@ export default function AdminStudio({
                             style={{
                               flexDirection: "row",
                               justifyContent: "space-between",
-
                               alignItems: "center",
                               paddingVertical: 4,
                               paddingHorizontal: 2,
@@ -1945,8 +2191,7 @@ export default function AdminStudio({
                                   m.filename === currentMenuFile && styles.groupCardActiveMenu,
                                   isDirty && styles.groupCardDirty,
                                 ]}
-                                onPress={() => selectMenuToEdit(m.filename)
-                                }
+                                onPress={() => selectMenuToEdit(m.filename)}
                               >
                                 <View style={styles.groupTitleRow}>
                                   <Text style={styles.groupTitleText}>{displayName}</Text>
@@ -2448,7 +2693,12 @@ export default function AdminStudio({
                   <Text style={[styles.tableHeaderCell, { flex: 1.5 }]}>ชื่อเมนูอาหาร</Text>
                   <Text style={[styles.tableHeaderCell, { flex: 1 }]}>หมวดหมู่</Text>
                   <Text style={[styles.tableHeaderCell, { width: 95 }]}>วัตถุดิบ</Text>
-                  <Text style={[styles.tableHeaderCell, { width: 95, textAlign: "right" }]}>
+                  <Text
+                    style={[
+                      styles.tableHeaderCell,
+                      { width: menuSubTab === "excluded" ? 140 : 95, textAlign: "right" },
+                    ]}
+                  >
                     จัดการ
                   </Text>
                 </View>
@@ -2466,55 +2716,84 @@ export default function AdminStudio({
                   </Text>
                 ) : (
                   menuPageItems.map((m) => (
-                    <TouchableOpacity
-                      key={m.filename}
-                      style={styles.tableDataRow}
-                      onPress={() => openMenuDrawer(m.filename)}
-                    >
-                      <View style={{ width: 56 }}>
-                        <Image
-                          source={{ uri: m.thumbnail || FALLBACK_THUMB }}
-                          style={styles.thumbImg}
-                        />
-                      </View>
-                      <View style={{ flex: 1.5, paddingRight: 8 }}>
-                        <Text style={{ fontWeight: "600", fontSize: 13 }}>{m.name}</Text>
-                        <Text style={{ fontSize: 11, color: COLORS.muted }}>{m.id}</Text>
-                      </View>
-                      <View style={{ flex: 1 }}>
-                        <View style={[styles.badge, styles.badgeMenuCat]}>
-                          <Text style={[styles.badgeText, styles.badgeMenuCatText]}>
-                            {m.category_type_label || m.category_type}
-                          </Text>
+                    <View key={m.filename} style={styles.tableDataRow}>
+                      <TouchableOpacity
+                        style={{ flex: 1, flexDirection: "row", alignItems: "center" }}
+                        onPress={() => openMenuDrawer(m.filename)}
+                      >
+                        <View style={{ width: 56 }}>
+                          <Image
+                            source={{ uri: m.thumbnail || FALLBACK_THUMB }}
+                            style={styles.thumbImg}
+                          />
                         </View>
-                      </View>
-                      <View style={{ width: 95 }}>
-                        <View style={[styles.badge, styles.badgeGreen]}>
-                          <Text style={[styles.badgeText, styles.badgeGreenText]}>
-                            {m.ing_count} รายการ
-                          </Text>
+                        <View style={{ flex: 1.5, paddingRight: 8 }}>
+                          <Text style={{ fontWeight: "600", fontSize: 13 }}>{m.name}</Text>
+                          <Text style={{ fontSize: 11, color: COLORS.muted }}>{m.id}</Text>
                         </View>
-                      </View>
-                      <View style={{ width: 95, alignItems: "flex-end" }}>
-                        {menuSubTab === "excluded" ? (
-                          <TouchableOpacity
-                            style={[
-                              styles.btn,
-                              styles.btnSuccessSoft,
-                              { paddingVertical: 4, paddingHorizontal: 10 },
-                            ]}
-                            onPress={() => toggleExcludeMenu(m.filename, false)}
-                          >
-                            <Text
-                              style={[
-                                styles.btnText,
-                                styles.btnSuccessSoftText,
-                                { fontSize: 11 },
-                              ]}
-                            >
-                              กู้คืน
+                        <View style={{ flex: 1 }}>
+                          <View style={[styles.badge, styles.badgeMenuCat]}>
+                            <Text style={[styles.badgeText, styles.badgeMenuCatText]}>
+                              {m.category_type_label || m.category_type}
                             </Text>
-                          </TouchableOpacity>
+                          </View>
+                        </View>
+                        <View style={{ width: 95 }}>
+                          <View style={[styles.badge, styles.badgeGreen]}>
+                            <Text style={[styles.badgeText, styles.badgeGreenText]}>
+                              {m.ing_count} รายการ
+                            </Text>
+                          </View>
+                        </View>
+                      </TouchableOpacity>
+
+                      <View
+                        style={{
+                          width: menuSubTab === "excluded" ? 140 : 95,
+                          flexDirection: "row",
+                          justifyContent: "flex-end",
+                          gap: 6,
+                        }}
+                      >
+                        {menuSubTab === "excluded" ? (
+                          <>
+                            <TouchableOpacity
+                              style={[
+                                styles.btn,
+                                styles.btnSuccessSoft,
+                                { paddingVertical: 4, paddingHorizontal: 10 },
+                              ]}
+                              onPress={() => toggleExcludeMenu(m.filename, false)}
+                            >
+                              <Text
+                                style={[
+                                  styles.btnText,
+                                  styles.btnSuccessSoftText,
+                                  { fontSize: 11 },
+                                ]}
+                              >
+                                กู้คืน
+                              </Text>
+                            </TouchableOpacity>
+                            <TouchableOpacity
+                              style={[
+                                styles.btn,
+                                styles.btnDangerSoft,
+                                { paddingVertical: 4, paddingHorizontal: 10 },
+                              ]}
+                              onPress={() => deleteMenu(m.filename, m.name)}
+                            >
+                              <Text
+                                style={[
+                                  styles.btnText,
+                                  styles.btnDangerSoftText,
+                                  { fontSize: 11 },
+                                ]}
+                              >
+                                ลบ
+                              </Text>
+                            </TouchableOpacity>
+                          </>
                         ) : (
                           <TouchableOpacity
                             style={[
@@ -2532,7 +2811,7 @@ export default function AdminStudio({
                           </TouchableOpacity>
                         )}
                       </View>
-                    </TouchableOpacity>
+                    </View>
                   ))
                 )}
               </ScrollView>
@@ -2630,14 +2909,10 @@ export default function AdminStudio({
                     { color: ingSubTab === "excluded" ? "#ffffff" : "#991b1b" },
                   ]}
                 >
-                  ไม่เอา / ไม่สมบูรณ์ ({ingStats.excluded})
+                  ไม่เอา ({ingStats.excluded})
                 </Text>
               </TouchableOpacity>
             </View>
-
-            <Text style={{ fontSize: 12, fontWeight: "700", color: COLORS.catIng }}>
-              ยอดวันนี้: {dailyCount} / 200
-            </Text>
           </View>
 
           {ingSubTab === "pending" ? (
@@ -3524,11 +3799,15 @@ export default function AdminStudio({
 
           <ScrollView style={styles.tableContainer}>
             <View style={styles.tableHeaderRow}>
-              <Text style={[styles.tableHeaderCell, { width: 105 }]}>ประเภท</Text>
-              <Text style={[styles.tableHeaderCell, { flex: 1.2 }]}>ชื่อรายการที่ผู้ใช้กรอก</Text>
-              <Text style={[styles.tableHeaderCell, { flex: 1.2 }]}>ตรวจความซ้ำซ้อน</Text>
-              <Text style={[styles.tableHeaderCell, { flex: 1.2 }]}>ข้อมูลโภชนาการ</Text>
-              <Text style={[styles.tableHeaderCell, { flex: 1.4, textAlign: "right" }]}>
+              <View style={{ flex: 1, flexDirection: "row", alignItems: "center" }}>
+                <Text style={[styles.tableHeaderCell, { width: 110 }]}>ประเภท</Text>
+                <Text style={[styles.tableHeaderCell, { flex: 1.2 }]}>
+                  ชื่อรายการที่ผู้ใช้กรอก
+                </Text>
+                <Text style={[styles.tableHeaderCell, { flex: 1.1 }]}>ตรวจความซ้ำซ้อน</Text>
+                <Text style={[styles.tableHeaderCell, { flex: 1.2 }]}>ข้อมูลโภชนาการ</Text>
+              </View>
+              <Text style={[styles.tableHeaderCell, { width: 230, textAlign: "right" }]}>
                 การตัดสินใจของแอดมิน
               </Text>
             </View>
@@ -3547,121 +3826,699 @@ export default function AdminStudio({
             ) : (
               filteredSubmissions.map((s) => {
                 const isMenu = s.item_type === "menu";
+                const isExpanded = Boolean(expandedSubs[s.filename]);
+                const draft = subEdits[s.filename] ?? createSubmissionDraft(s);
+                const replyCount = (subReplies[s.filename] || []).length;
                 const nut = s.nutrition_per_100g || {};
-                const ings = Array.isArray(s.ingredients) ? s.ingredients : [];
-                const imgs = Array.isArray(s.images) ? s.images : [];
-                const altTarget = isMenu ? "ingredient" : "menu";
-                const altLabel = isMenu ? "รับเป็นวัตถุดิบ" : "รับเป็นเมนู";
+                const origIngs = Array.isArray(s.ingredients) ? s.ingredients : [];
+                const origImgs = Array.isArray(s.images) ? s.images : [];
+                const curMain = ingCategories[draft.category_group]
+                  ? draft.category_group
+                  : Object.keys(ingCategories)[0] || "others_group";
+                const subsMap = ingCategories[curMain]?.subs || {};
+                const subAutoMatches =
+                  isMenu && draft.showAutocomplete
+                    ? getSubAutocomplete(draft.newIngText)
+                    : [];
 
                 return (
-                  <View key={s.filename} style={styles.tableDataRow}>
-                    <View style={{ width: 105 }}>
-                      <View
-                        style={[
-                          styles.badge,
-                          isMenu ? styles.badgeMenuCat : styles.badgeGreen,
-                        ]}
-                      >
-                        <Text
-                          style={[
-                            styles.badgeText,
-                            isMenu ? styles.badgeMenuCatText : styles.badgeGreenText,
-                          ]}
-                        >
-                          {isMenu ? "เมนูอาหาร" : "วัตถุดิบ"}
-                        </Text>
-                      </View>
-                      <Text style={{ fontSize: 10, color: COLORS.muted, marginTop: 4 }}>
-                        โดย: {s.submitted_by || "user"}
-                      </Text>
-                    </View>
-
-                    <View style={{ flex: 1.2, paddingRight: 6 }}>
-                      <Text style={{ fontWeight: "600", fontSize: 13 }}>{s.name}</Text>
-                      {s.name_en ? (
-                        <Text style={{ fontSize: 11, color: COLORS.muted }}>{s.name_en}</Text>
-                      ) : null}
-                    </View>
-
-                    <View style={{ flex: 1.2, paddingRight: 6 }}>
-                      {renderDupBadge(s.duplicate_check)}
-                    </View>
-
-                    <View style={{ flex: 1.2, paddingRight: 6 }}>
-                      <Text style={{ fontSize: 12 }}>
-                        <Text style={{ fontWeight: "700" }}>{nut.kcal ?? 0}</Text> kcal • P:
-                        {nut.protein_g ?? 0} • C:{nut.carb_g ?? 0} • F:{nut.fat_g ?? 0}
-                      </Text>
-                      {isMenu && (
-                        <Text style={{ fontSize: 11, color: COLORS.muted, marginTop: 2 }}>
-                          วัตถุดิบ: {ings.length > 0 ? ings.join(", ") : "ไม่มี"} • รูป:{" "}
-                          {imgs.length}
-                        </Text>
-                      )}
-                    </View>
-
+                  <View
+                    key={s.filename}
+                    style={[
+                      styles.ingCard,
+                      { marginHorizontal: 10, marginVertical: 5, marginBottom: 5 },
+                      isExpanded && { borderColor: COLORS.catSub, borderWidth: 1.5 },
+                    ]}
+                  >
+                    {/* แถวหัวรายการ (คลิกฝั่งซ้ายเพื่อขยาย/พับ) */}
                     <View
                       style={{
-                        flex: 1.4,
                         flexDirection: "row",
-                        flexWrap: "wrap",
-                        gap: 4,
-                        justifyContent: "flex-end",
+                        alignItems: "center",
+                        paddingVertical: 10,
+                        paddingHorizontal: 12,
+                        backgroundColor: isExpanded ? "#eff6ff" : "#ffffff",
                       }}
                     >
                       <TouchableOpacity
-                        style={[
-                          styles.btn,
-                          styles.btnSuccessSoft,
-                          { paddingVertical: 4, paddingHorizontal: 8 },
-                        ]}
-                        onPress={() => approveSubmission(s.filename, s.item_type, true)}
+                        style={{ flex: 1, flexDirection: "row", alignItems: "center" }}
+                        onPress={() => toggleExpandSubmission(s)}
                       >
-                        <Text
-                          style={[styles.btnText, styles.btnSuccessSoftText, { fontSize: 11 }]}
+                        <View style={{ width: 110, paddingRight: 6 }}>
+                          <View
+                            style={[
+                              styles.badge,
+                              isMenu ? styles.badgeMenuCat : styles.badgeGreen,
+                            ]}
+                          >
+                            <Text
+                              style={[
+                                styles.badgeText,
+                                isMenu ? styles.badgeMenuCatText : styles.badgeGreenText,
+                              ]}
+                            >
+                              {isMenu ? "เมนูอาหาร" : "วัตถุดิบ"}
+                            </Text>
+                          </View>
+                          <Text style={{ fontSize: 10, color: COLORS.muted, marginTop: 4 }}>
+                            โดย: {s.submitted_by || "user"}
+                          </Text>
+                          <Text
+                            style={{
+                              fontSize: 10.5,
+                              color: COLORS.catSub,
+                              fontWeight: "600",
+                              marginTop: 2,
+                            }}
+                          >
+                            {isExpanded ? "▲ พับเก็บ" : "▼ กดเพื่อแก้ไข"}
+                          </Text>
+                        </View>
+
+                        <View style={{ flex: 1.2, paddingRight: 6 }}>
+                          <Text style={{ fontWeight: "600", fontSize: 13 }}>
+                            {subEdits[s.filename]?.name ?? s.name}
+                          </Text>
+                          {(subEdits[s.filename]?.name_en ?? s.name_en) ? (
+                            <Text style={{ fontSize: 11, color: COLORS.muted }}>
+                              {subEdits[s.filename]?.name_en ?? s.name_en}
+                            </Text>
+                          ) : null}
+                          {replyCount > 0 && (
+                            <View
+                              style={[styles.badge, styles.badgeCat, { marginTop: 4 }]}
+                            >
+                              <Text style={[styles.badgeText, styles.badgeCatText]}>
+                                ตอบกลับแล้ว {replyCount} ข้อความ
+                              </Text>
+                            </View>
+                          )}
+                        </View>
+
+                        <View style={{ flex: 1.1, paddingRight: 6 }}>
+                          {renderDupBadge(s.duplicate_check)}
+                        </View>
+
+                        <View style={{ flex: 1.2, paddingRight: 6 }}>
+                          <Text style={{ fontSize: 12 }}>
+                            <Text style={{ fontWeight: "700" }}>
+                              {subEdits[s.filename]?.kcal ?? nut.kcal ?? 0}
+                            </Text>{" "}
+                            kcal • P:{subEdits[s.filename]?.protein_g ?? nut.protein_g ?? 0} • C:
+                            {subEdits[s.filename]?.carb_g ?? nut.carb_g ?? 0} • F:
+                            {subEdits[s.filename]?.fat_g ?? nut.fat_g ?? 0}
+                          </Text>
+                          {isMenu && (
+                            <Text style={{ fontSize: 11, color: COLORS.muted, marginTop: 2 }}>
+                              วัตถุดิบ:{" "}
+                              {(subEdits[s.filename]?.ingredients ?? origIngs).length} รายการ •
+                              รูป:{" "}
+                              {(subEdits[s.filename]?.images ?? origImgs).filter((u) =>
+                                (u || "").trim()
+                              ).length}
+                            </Text>
+                          )}
+                        </View>
+                      </TouchableOpacity>
+
+                      {/* ปุ่มการตัดสินใจของแอดมิน (เหลือ 3 ปุ่ม) */}
+                      <View
+                        style={{
+                          width: 230,
+                          flexDirection: "row",
+                          flexWrap: "wrap",
+                          gap: 6,
+                          justifyContent: "flex-end",
+                          alignItems: "center",
+                        }}
+                      >
+                        <TouchableOpacity
+                          style={[
+                            styles.btn,
+                            styles.btnSuccessSoft,
+                            { paddingVertical: 5, paddingHorizontal: 10 },
+                          ]}
+                          onPress={() => approveSubmission(s.filename, s.item_type, true)}
                         >
-                          อนุมัติเลย
-                        </Text>
-                      </TouchableOpacity>
-                      <TouchableOpacity
-                        style={[
-                          styles.btn,
-                          styles.btnInfoSoft,
-                          { paddingVertical: 4, paddingHorizontal: 8 },
-                        ]}
-                        onPress={() => approveSubmission(s.filename, s.item_type, false)}
-                      >
-                        <Text style={[styles.btnText, styles.btnInfoSoftText, { fontSize: 11 }]}>
-                          อนุมัติเพิ่มเติม
-                        </Text>
-                      </TouchableOpacity>
-                      <TouchableOpacity
-                        style={[
-                          styles.btn,
-                          styles.btnGhost,
-                          { paddingVertical: 4, paddingHorizontal: 8 },
-                        ]}
-                        onPress={() => approveSubmission(s.filename, altTarget, false)}
-                      >
-                        <Text style={[styles.btnText, styles.btnGhostText, { fontSize: 11 }]}>
-                          {altLabel}
-                        </Text>
-                      </TouchableOpacity>
-                      <TouchableOpacity
-                        style={[
-                          styles.btn,
-                          styles.btnDangerSoft,
-                          { paddingVertical: 4, paddingHorizontal: 8 },
-                        ]}
-                        onPress={() => rejectSubmission(s.filename)}
-                      >
-                        <Text
-                          style={[styles.btnText, styles.btnDangerSoftText, { fontSize: 11 }]}
+                          <Text
+                            style={[styles.btnText, styles.btnSuccessSoftText, { fontSize: 11.5 }]}
+                          >
+                            อนุมัติ
+                          </Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          style={[
+                            styles.btn,
+                            styles.btnInfoSoft,
+                            { paddingVertical: 5, paddingHorizontal: 10 },
+                          ]}
+                          onPress={() => openReplyModal(s)}
                         >
-                          ไม่เอา
-                        </Text>
-                      </TouchableOpacity>
+                          <Text
+                            style={[styles.btnText, styles.btnInfoSoftText, { fontSize: 11.5 }]}
+                          >
+                            ตอบกลับ
+                          </Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          style={[
+                            styles.btn,
+                            styles.btnDangerSoft,
+                            { paddingVertical: 5, paddingHorizontal: 10 },
+                          ]}
+                          onPress={() => rejectSubmission(s.filename)}
+                        >
+                          <Text
+                            style={[styles.btnText, styles.btnDangerSoftText, { fontSize: 11.5 }]}
+                          >
+                            ไม่เอา
+                          </Text>
+                        </TouchableOpacity>
+                      </View>
                     </View>
+
+                    {/* ส่วนขยายแก้ไขข้อมูลตามประเภท */}
+                    {isExpanded && (
+                      <View
+                        style={[
+                          styles.ingCardBody,
+                          { borderTopWidth: 1, borderTopColor: COLORS.border },
+                        ]}
+                      >
+                        {isMenu ? (
+                          /* ฟอร์มขยายแบบฝั่งเมนูอาหาร */
+                          <View>
+                            <View style={[styles.rowGap, { marginBottom: 10 }]}>
+                              <View style={styles.colHalf}>
+                                <Text style={styles.inputLabel}>
+                                  1. ชื่อเมนูอาหาร (ภาษาไทย)
+                                </Text>
+                                <TextInput
+                                  style={styles.inputControl}
+                                  value={draft.name}
+                                  onChangeText={(txt) =>
+                                    updateSubEdit(s.filename, s, (d) => ({ ...d, name: txt }))
+                                  }
+                                />
+                              </View>
+                              <View style={styles.colHalf}>
+                                <Text style={styles.inputLabel}>ชื่อภาษาอังกฤษ (EN)</Text>
+                                <TextInput
+                                  style={styles.inputControl}
+                                  value={draft.name_en}
+                                  onChangeText={(txt) =>
+                                    updateSubEdit(s.filename, s, (d) => ({
+                                      ...d,
+                                      name_en: txt,
+                                    }))
+                                  }
+                                />
+                              </View>
+                            </View>
+
+                            <View style={styles.inputGroup}>
+                              <Text style={styles.inputLabel}>2. ประเภทหมวดหมู่เมนู</Text>
+                              <View style={styles.selectRow}>
+                                {menuCategories.map((c) => {
+                                  const active = draft.category_type === c.type;
+                                  return (
+                                    <TouchableOpacity
+                                      key={c.type}
+                                      style={[
+                                        styles.selectChip,
+                                        active && styles.selectChipActive,
+                                      ]}
+                                      onPress={() =>
+                                        updateSubEdit(s.filename, s, (d) => ({
+                                          ...d,
+                                          category_type: c.type,
+                                        }))
+                                      }
+                                    >
+                                      <Text
+                                        style={[
+                                          styles.selectChipText,
+                                          active && styles.selectChipTextActive,
+                                        ]}
+                                      >
+                                        {c.label}
+                                      </Text>
+                                    </TouchableOpacity>
+                                  );
+                                })}
+                              </View>
+                            </View>
+
+                            <View style={styles.inputGroup}>
+                              <Text style={styles.inputLabel}>
+                                3. วัตถุดิบในเมนู (พิมพ์ค้นหาจากคลังวัตถุดิบ หรือพิมพ์เพิ่มเองคั่นด้วยลูกน้ำ ,)
+                              </Text>
+                              <View style={{ flexDirection: "row", gap: 8 }}>
+                                <TextInput
+                                  style={[styles.inputControl, { flex: 1 }]}
+                                  value={draft.newIngText}
+                                  placeholder="พิมพ์ชื่อวัตถุดิบ เช่น กุ้ง, น้ำปลา, กระเทียม..."
+                                  placeholderTextColor={COLORS.muted}
+                                  onChangeText={(txt) =>
+                                    updateSubEdit(s.filename, s, (d) => ({
+                                      ...d,
+                                      newIngText: txt,
+                                      showAutocomplete: true,
+                                    }))
+                                  }
+                                  onSubmitEditing={() => {
+                                    const items = draft.newIngText
+                                      .split(",")
+                                      .map((x) => x.trim())
+                                      .filter(Boolean);
+                                    if (!items.length) return;
+                                    updateSubEdit(s.filename, s, (d) => ({
+                                      ...d,
+                                      ingredients: [...d.ingredients, ...items],
+                                      newIngText: "",
+                                      showAutocomplete: false,
+                                    }));
+                                  }}
+                                />
+                                <TouchableOpacity
+                                  style={[styles.btn, styles.btnSuccessSoft]}
+                                  onPress={() => {
+                                    const items = draft.newIngText
+                                      .split(",")
+                                      .map((x) => x.trim())
+                                      .filter(Boolean);
+                                    if (!items.length) return;
+                                    updateSubEdit(s.filename, s, (d) => ({
+                                      ...d,
+                                      ingredients: [...d.ingredients, ...items],
+                                      newIngText: "",
+                                      showAutocomplete: false,
+                                    }));
+                                  }}
+                                >
+                                  <Text style={[styles.btnText, styles.btnSuccessSoftText]}>
+                                    + เพิ่ม
+                                  </Text>
+                                </TouchableOpacity>
+                              </View>
+
+                              {subAutoMatches.length > 0 && (
+                                <ScrollView
+                                  style={styles.autocompleteList}
+                                  nestedScrollEnabled
+                                >
+                                  {subAutoMatches.map((m) => (
+                                    <TouchableOpacity
+                                      key={`${m.id}_${m.name}`}
+                                      style={styles.autocompleteItem}
+                                      onPress={() =>
+                                        updateSubEdit(s.filename, s, (d) => ({
+                                          ...d,
+                                          ingredients: [...d.ingredients, m.name],
+                                          newIngText: "",
+                                          showAutocomplete: false,
+                                        }))
+                                      }
+                                    >
+                                      <Text style={{ fontWeight: "700", fontSize: 12.5 }}>
+                                        {m.name}
+                                      </Text>
+                                      <View style={[styles.badge, styles.badgeGreen]}>
+                                        <Text
+                                          style={[styles.badgeText, styles.badgeGreenText]}
+                                        >
+                                          คลังวัตถุดิบ • {m.category || "ทั่วไป"}
+                                        </Text>
+                                      </View>
+                                    </TouchableOpacity>
+                                  ))}
+                                </ScrollView>
+                              )}
+
+                              <View style={{ marginTop: 8 }}>
+                                {draft.ingredients.length === 0 ? (
+                                  <Text style={{ fontSize: 12, color: COLORS.muted }}>
+                                    (ยังไม่มีวัตถุดิบในเมนูนี้)
+                                  </Text>
+                                ) : (
+                                  draft.ingredients.map((ing, i) => (
+                                    <View key={`${ing}_${i}`} style={styles.ingItem}>
+                                      <Text style={{ fontSize: 13 }}>• {ing}</Text>
+                                      <TouchableOpacity
+                                        style={[
+                                          styles.btn,
+                                          styles.btnDangerSoft,
+                                          { paddingVertical: 2, paddingHorizontal: 8 },
+                                        ]}
+                                        onPress={() =>
+                                          updateSubEdit(s.filename, s, (d) => ({
+                                            ...d,
+                                            ingredients: d.ingredients.filter(
+                                              (_, idx) => idx !== i
+                                            ),
+                                          }))
+                                        }
+                                      >
+                                        <Text
+                                          style={[
+                                            styles.btnText,
+                                            styles.btnDangerSoftText,
+                                            { fontSize: 11 },
+                                          ]}
+                                        >
+                                          ลบ
+                                        </Text>
+                                      </TouchableOpacity>
+                                    </View>
+                                  ))
+                                )}
+                              </View>
+                            </View>
+
+                            <View style={styles.allergenBox}>
+                              <Text style={[styles.inputLabel, { color: "#9a3412" }]}>
+                                4. ข้อมูลสารก่อภูมิแพ้ (Allergens)
+                              </Text>
+                              <View style={styles.allergenGrid}>
+                                {allergenRules.map((rule) => {
+                                  const checked = draft.allergens_summary.some(
+                                    (a) => a.parent_category === rule.parent_category
+                                  );
+                                  return (
+                                    <TouchableOpacity
+                                      key={rule.parent_category}
+                                      style={[
+                                        styles.allergenChip,
+                                        checked && styles.allergenChipChecked,
+                                      ]}
+                                      onPress={() =>
+                                        updateSubEdit(s.filename, s, (d) => ({
+                                          ...d,
+                                          allergens_summary: !checked
+                                            ? [
+                                                ...d.allergens_summary.filter(
+                                                  (a) =>
+                                                    a.parent_category !== rule.parent_category
+                                                ),
+                                                rule,
+                                              ]
+                                            : d.allergens_summary.filter(
+                                                (a) =>
+                                                  a.parent_category !== rule.parent_category
+                                              ),
+                                        }))
+                                      }
+                                    >
+                                      <View
+                                        style={[
+                                          styles.checkboxBox,
+                                          checked && styles.checkboxBoxChecked,
+                                        ]}
+                                      >
+                                        {checked && (
+                                          <Text
+                                            style={{
+                                              color: "#fff",
+                                              fontSize: 10,
+                                              fontWeight: "700",
+                                            }}
+                                          >
+                                            ✓
+                                          </Text>
+                                        )}
+                                      </View>
+                                      <View>
+                                        <Text
+                                          style={{
+                                            fontSize: 12,
+                                            fontWeight: "700",
+                                            color: "#7c2d12",
+                                          }}
+                                        >
+                                          {rule.parent_label}
+                                        </Text>
+                                        <Text style={{ fontSize: 10, color: "#9a3412" }}>
+                                          ({rule.specific_label})
+                                        </Text>
+                                      </View>
+                                    </TouchableOpacity>
+                                  );
+                                })}
+                              </View>
+                            </View>
+
+                            <View>
+                              <Text style={styles.inputLabel}>
+                                5. URL รูปภาพอาหาร (1-3 รูป)
+                              </Text>
+                              {[0, 1, 2].map((i) => (
+                                <TextInput
+                                  key={i}
+                                  style={[styles.inputControl, { marginBottom: 6 }]}
+                                  value={draft.images[i] || ""}
+                                  placeholder={`URL รูปภาพที่ ${i + 1}`}
+                                  placeholderTextColor={COLORS.muted}
+                                  onChangeText={(txt) =>
+                                    updateSubEdit(s.filename, s, (d) => {
+                                      const imgs = [...d.images];
+                                      imgs[i] = txt;
+                                      return { ...d, images: imgs };
+                                    })
+                                  }
+                                />
+                              ))}
+                              {draft.images.some((u) => u.trim()) && (
+                                <View
+                                  style={{
+                                    flexDirection: "row",
+                                    flexWrap: "wrap",
+                                    gap: 8,
+                                    marginTop: 6,
+                                  }}
+                                >
+                                  {draft.images
+                                    .map((u) => u.trim())
+                                    .filter(Boolean)
+                                    .map((u, idx) => (
+                                      <Image
+                                        key={`${u}_${idx}`}
+                                        source={{ uri: u }}
+                                        style={{
+                                          width: 120,
+                                          height: 90,
+                                          borderRadius: 5,
+                                          borderWidth: 1,
+                                          borderColor: COLORS.border,
+                                        }}
+                                        resizeMode="cover"
+                                      />
+                                    ))}
+                                </View>
+                              )}
+                            </View>
+                          </View>
+                        ) : (
+                          /* ฟอร์มขยายแบบฝั่งวัตถุดิบ */
+                          <View>
+                            <View style={[styles.rowGap, { marginBottom: 10 }]}>
+                              <View style={styles.colHalf}>
+                                <Text style={styles.inputLabel}>ชื่อวัตถุดิบ (TH)</Text>
+                                <TextInput
+                                  style={styles.inputControl}
+                                  value={draft.name}
+                                  onChangeText={(txt) =>
+                                    updateSubEdit(s.filename, s, (d) => ({ ...d, name: txt }))
+                                  }
+                                />
+                              </View>
+                              <View style={styles.colHalf}>
+                                <Text style={styles.inputLabel}>ชื่อภาษาอังกฤษ (EN)</Text>
+                                <TextInput
+                                  style={styles.inputControl}
+                                  value={draft.name_en}
+                                  onChangeText={(txt) =>
+                                    updateSubEdit(s.filename, s, (d) => ({
+                                      ...d,
+                                      name_en: txt,
+                                    }))
+                                  }
+                                />
+                              </View>
+                            </View>
+
+                            <View style={{ marginBottom: 10 }}>
+                              <Text style={styles.inputLabel}>หมวดหมู่หลัก</Text>
+                              <View style={styles.selectRow}>
+                                {Object.entries(ingCategories).map(([k, v]) => {
+                                  const active = curMain === k;
+                                  return (
+                                    <TouchableOpacity
+                                      key={k}
+                                      style={[
+                                        styles.selectChip,
+                                        active && styles.selectChipActive,
+                                      ]}
+                                      onPress={() => {
+                                        const firstSub =
+                                          Object.keys(ingCategories[k]?.subs || {})[0] ||
+                                          "misc";
+                                        updateSubEdit(s.filename, s, (d) => ({
+                                          ...d,
+                                          category_group: k,
+                                          sub_category: firstSub,
+                                        }));
+                                      }}
+                                    >
+                                      <Text
+                                        style={[
+                                          styles.selectChipText,
+                                          active && styles.selectChipTextActive,
+                                        ]}
+                                      >
+                                        {v.label}
+                                      </Text>
+                                    </TouchableOpacity>
+                                  );
+                                })}
+                              </View>
+                            </View>
+
+                            <View style={{ marginBottom: 10 }}>
+                              <Text style={styles.inputLabel}>หมวดหมู่ย่อย</Text>
+                              <View style={styles.selectRow}>
+                                {Object.entries(subsMap).map(([sk, sl]) => {
+                                  const active = draft.sub_category === sk;
+                                  return (
+                                    <TouchableOpacity
+                                      key={sk}
+                                      style={[
+                                        styles.selectChip,
+                                        active && styles.selectChipActive,
+                                      ]}
+                                      onPress={() =>
+                                        updateSubEdit(s.filename, s, (d) => ({
+                                          ...d,
+                                          sub_category: sk,
+                                        }))
+                                      }
+                                    >
+                                      <Text
+                                        style={[
+                                          styles.selectChipText,
+                                          active && styles.selectChipTextActive,
+                                        ]}
+                                      >
+                                        {sl}
+                                      </Text>
+                                    </TouchableOpacity>
+                                  );
+                                })}
+                              </View>
+                            </View>
+
+                            <View style={[styles.rowGap, { marginBottom: 10 }]}>
+                              <View style={styles.colThird}>
+                                <Text style={styles.inputLabel}>ฐานปริมาณ (Qty)</Text>
+                                <TextInput
+                                  style={styles.inputControl}
+                                  keyboardType="numeric"
+                                  value={draft.serving_qty}
+                                  onChangeText={(txt) =>
+                                    updateSubEdit(s.filename, s, (d) => ({
+                                      ...d,
+                                      serving_qty: txt,
+                                    }))
+                                  }
+                                />
+                              </View>
+                              <View style={styles.colThird}>
+                                <Text style={styles.inputLabel}>หน่วย (Unit)</Text>
+                                <TextInput
+                                  style={styles.inputControl}
+                                  value={draft.serving_unit}
+                                  onChangeText={(txt) =>
+                                    updateSubEdit(s.filename, s, (d) => ({
+                                      ...d,
+                                      serving_unit: txt,
+                                    }))
+                                  }
+                                />
+                              </View>
+                              <View style={styles.colThird}>
+                                <Text style={styles.inputLabel}>พลังงาน (kcal)</Text>
+                                <TextInput
+                                  style={styles.inputControl}
+                                  keyboardType="numeric"
+                                  value={draft.kcal}
+                                  onChangeText={(txt) =>
+                                    updateSubEdit(s.filename, s, (d) => ({ ...d, kcal: txt }))
+                                  }
+                                />
+                              </View>
+                            </View>
+
+                            <View style={[styles.rowGap, { marginBottom: 10 }]}>
+                              <View style={styles.colThird}>
+                                <Text style={styles.inputLabel}>โปรตีน (g)</Text>
+                                <TextInput
+                                  style={styles.inputControl}
+                                  keyboardType="numeric"
+                                  value={draft.protein_g}
+                                  onChangeText={(txt) =>
+                                    updateSubEdit(s.filename, s, (d) => ({
+                                      ...d,
+                                      protein_g: txt,
+                                    }))
+                                  }
+                                />
+                              </View>
+                              <View style={styles.colThird}>
+                                <Text style={styles.inputLabel}>คาร์โบไฮเดรต (g)</Text>
+                                <TextInput
+                                  style={styles.inputControl}
+                                  keyboardType="numeric"
+                                  value={draft.carb_g}
+                                  onChangeText={(txt) =>
+                                    updateSubEdit(s.filename, s, (d) => ({
+                                      ...d,
+                                      carb_g: txt,
+                                    }))
+                                  }
+                                />
+                              </View>
+                              <View style={styles.colThird}>
+                                <Text style={styles.inputLabel}>ไขมัน (g)</Text>
+                                <TextInput
+                                  style={styles.inputControl}
+                                  keyboardType="numeric"
+                                  value={draft.fat_g}
+                                  onChangeText={(txt) =>
+                                    updateSubEdit(s.filename, s, (d) => ({
+                                      ...d,
+                                      fat_g: txt,
+                                    }))
+                                  }
+                                />
+                              </View>
+                            </View>
+
+                            <View>
+                              <Text style={styles.inputLabel}>Keywords (คั่นด้วยลูกน้ำ)</Text>
+                              <TextInput
+                                style={styles.inputControl}
+                                value={draft.keywords}
+                                onChangeText={(txt) =>
+                                  updateSubEdit(s.filename, s, (d) => ({
+                                    ...d,
+                                    keywords: txt,
+                                  }))
+                                }
+                              />
+                            </View>
+                          </View>
+                        )}
+                      </View>
+                    )}
                   </View>
                 );
               })
@@ -4385,6 +5242,147 @@ export default function AdminStudio({
       </Modal>
 
       {/* =====================================================================
+           REPLY TO USER SUBMISSION MODAL (รองรับการโต้ตอบในอนาคต)
+           ===================================================================== */}
+      <Modal
+        visible={replyTarget !== null}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setReplyTarget(null)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalBox}>
+            <View
+              style={{
+                flexDirection: "row",
+                justifyContent: "space-between",
+                alignItems: "center",
+                marginBottom: 12,
+                paddingBottom: 10,
+                borderBottomWidth: 1,
+                borderBottomColor: COLORS.border,
+              }}
+            >
+              <View style={{ flex: 1, paddingRight: 8 }}>
+                <Text style={{ fontSize: 15, fontWeight: "700" }}>
+                  ตอบกลับผู้ใช้: {replyTarget?.name}
+                </Text>
+                <Text style={{ fontSize: 11.5, color: COLORS.muted, marginTop: 2 }}>
+                  ผู้ส่ง: {replyTarget?.submitted_by || "user"} • รองรับการโต้ตอบ/แจ้งเหตุผลในอนาคต
+                </Text>
+              </View>
+              <TouchableOpacity
+                style={[styles.btn, styles.btnGhost, { paddingVertical: 4, paddingHorizontal: 8 }]}
+                onPress={() => setReplyTarget(null)}
+              >
+                <Text style={[styles.btnText, styles.btnGhostText]}>✕</Text>
+              </TouchableOpacity>
+            </View>
+
+            {replyTarget && (subReplies[replyTarget.filename] || []).length > 0 && (
+              <ScrollView
+                style={{
+                  maxHeight: 110,
+                  marginBottom: 12,
+                  backgroundColor: COLORS.surfaceAlt,
+                  borderWidth: 1,
+                  borderColor: COLORS.border,
+                  borderRadius: 6,
+                  padding: 8,
+                }}
+              >
+                <Text style={[styles.inputLabel, { marginBottom: 4 }]}>
+                  ประวัติข้อความที่บันทึกไว้ ({(subReplies[replyTarget.filename] || []).length})
+                </Text>
+                {(subReplies[replyTarget.filename] || []).map((r, idx) => (
+                  <View
+                    key={`${r.created_at}_${idx}`}
+                    style={{
+                      paddingVertical: 4,
+                      borderBottomWidth:
+                        idx < (subReplies[replyTarget.filename] || []).length - 1 ? 1 : 0,
+                      borderBottomColor: COLORS.border,
+                    }}
+                  >
+                    <Text style={{ fontSize: 12, color: COLORS.text }}>{r.message}</Text>
+                    <Text style={{ fontSize: 10, color: COLORS.muted }}>{r.created_at}</Text>
+                  </View>
+                ))}
+              </ScrollView>
+            )}
+
+            <View style={styles.inputGroup}>
+              <Text style={styles.inputLabel}>เลือกเหตุผลด่วน (กดเพื่อเติมข้อความ)</Text>
+              <View style={styles.selectRow}>
+                {[
+                  "มีรายการนี้ซ้ำในระบบแล้ว",
+                  "ข้อมูลโภชนาการไม่ครบถ้วน",
+                  "ชื่อรายการไม่ชัดเจน",
+                  "กรุณาแนบรูปภาพเพิ่มเติม",
+                ].map((preset) => (
+                  <TouchableOpacity
+                    key={preset}
+                    style={styles.selectChip}
+                    onPress={() => setReplyText(preset)}
+                  >
+                    <Text style={[styles.selectChipText, { fontSize: 11 }]}>{preset}</Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+            </View>
+
+            <View style={styles.inputGroup}>
+              <Text style={styles.inputLabel}>ข้อความตอบกลับถึงผู้ใช้</Text>
+              <TextInput
+                style={[styles.inputControl, { minHeight: 88, textAlignVertical: "top" }]}
+                multiline
+                value={replyText}
+                placeholder="พิมพ์เหตุผลที่ปฏิเสธ หรือคำถามเพิ่มเติมเพื่อโต้ตอบกับผู้ใช้..."
+                placeholderTextColor={COLORS.muted}
+                onChangeText={setReplyText}
+              />
+              <Text style={{ fontSize: 10.5, color: COLORS.muted, marginTop: 4 }}>
+                * ขณะนี้ระบบจะบันทึกข้อความเก็บไว้ในเครื่อง (localStorage) เพื่อรอเชื่อมต่อ API แชท/แจ้งเตือนฝั่ง Backend ในอนาคต
+              </Text>
+            </View>
+
+            <View
+              style={{
+                flexDirection: "row",
+                flexWrap: "wrap",
+                justifyContent: "flex-end",
+                gap: 8,
+                marginTop: 6,
+              }}
+            >
+              <TouchableOpacity
+                style={[styles.btn, styles.btnGhost]}
+                onPress={() => setReplyTarget(null)}
+              >
+                <Text style={[styles.btnText, styles.btnGhostText]}>ยกเลิก</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.btn, styles.btnDangerSoft]}
+                onPress={() => saveSubmissionReply(true)}
+              >
+                <Text style={[styles.btnText, styles.btnDangerSoftText]}>
+                  บันทึกและไม่เอา
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.btn, styles.btnInfoSoft]}
+                onPress={() => saveSubmissionReply(false)}
+              >
+                <Text style={[styles.btnText, styles.btnInfoSoftText]}>
+                  บันทึกข้อความตอบกลับ
+                </Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* =====================================================================
            SLIDE-OVER DRAWER (หน้าต่างแก้ไขด่วนเมื่อคลิกจากตารางสากล)
            ===================================================================== */}
       <Modal
@@ -4677,19 +5675,45 @@ export default function AdminStudio({
             </ScrollView>
 
             <View style={styles.drawerFooter}>
-              <TouchableOpacity
-                style={[styles.btn, styles.btnDangerSoft, { marginRight: "auto" }]}
-                onPress={() => {
-                  if (drawerType === "menu" && drawerMenuData) {
-                    toggleExcludeMenu(drawerMenuData.filename, true);
-                  } else if (drawerType === "ingredient" && drawerIngData) {
-                    toggleExcludeIng(drawerIngData.filename, true);
-                  }
-                  setDrawerOpen(false);
-                }}
-              >
-                <Text style={[styles.btnText, styles.btnDangerSoftText]}>ย้ายไปไม่เอา</Text>
-              </TouchableOpacity>
+              {drawerType === "menu" &&
+              drawerMenuData &&
+              allMenus.find((m) => m.filename === drawerMenuData.filename)?.is_excluded ? (
+                <View style={{ flexDirection: "row", gap: 8, marginRight: "auto" }}>
+                  <TouchableOpacity
+                    style={[styles.btn, styles.btnSuccessSoft]}
+                    onPress={() => {
+                      toggleExcludeMenu(drawerMenuData.filename, false);
+                      setDrawerOpen(false);
+                    }}
+                  >
+                    <Text style={[styles.btnText, styles.btnSuccessSoftText]}>กู้คืน</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[styles.btn, styles.btnDangerSoft]}
+                    onPress={() =>
+                      deleteMenu(drawerMenuData.filename, drawerMenuData.name, () =>
+                        setDrawerOpen(false)
+                      )
+                    }
+                  >
+                    <Text style={[styles.btnText, styles.btnDangerSoftText]}>ลบ</Text>
+                  </TouchableOpacity>
+                </View>
+              ) : (
+                <TouchableOpacity
+                  style={[styles.btn, styles.btnDangerSoft, { marginRight: "auto" }]}
+                  onPress={() => {
+                    if (drawerType === "menu" && drawerMenuData) {
+                      toggleExcludeMenu(drawerMenuData.filename, true);
+                    } else if (drawerType === "ingredient" && drawerIngData) {
+                      toggleExcludeIng(drawerIngData.filename, true);
+                    }
+                    setDrawerOpen(false);
+                  }}
+                >
+                  <Text style={[styles.btnText, styles.btnDangerSoftText]}>ย้ายไปไม่เอา</Text>
+                </TouchableOpacity>
+              )}
               <TouchableOpacity
                 style={[styles.btn, styles.btnGhost]}
                 onPress={() => setDrawerOpen(false)}
