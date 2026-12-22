@@ -8,7 +8,6 @@ import {
   ScrollView,
   Modal,
   Image,
-  Alert,
   Platform,
   useWindowDimensions,
 } from "react-native";
@@ -249,27 +248,6 @@ function setStorageItem(key: string, value: string): void {
   memoryStorage[key] = value;
 }
 
-function showAlert(title: string, message?: string) {
-  if (Platform.OS === "web" && typeof window !== "undefined") {
-    window.alert(message ? `${title}\n${message}` : title);
-  } else {
-    Alert.alert(title, message);
-  }
-}
-
-function showConfirm(title: string, message: string, onConfirm: () => void) {
-  if (Platform.OS === "web" && typeof window !== "undefined") {
-    if (window.confirm(`${title}\n${message}`)) {
-      onConfirm();
-    }
-  } else {
-    Alert.alert(title, message, [
-      { text: "ยกเลิก", style: "cancel" },
-      { text: "ยืนยัน", onPress: onConfirm },
-    ]);
-  }
-}
-
 // =========================================================================
 // CONSTANTS
 // =========================================================================
@@ -361,6 +339,39 @@ export default function AdminStudio({
 
   // Toasts
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [alertModal, setAlertModal] = useState<{
+    visible: boolean;
+    message: string;
+    mode: "alert" | "confirm" | "delete";
+    onConfirm?: () => void;
+  }>({
+    visible: false,
+    message: "",
+    mode: "alert",
+  });
+
+  const showAlert = (title: string, message?: string) => {
+    setAlertModal({
+      visible: true,
+      message: message ? `${title}\n${message}` : title,
+      mode: "alert",
+    });
+  };
+
+  const showConfirm = (
+    title: string,
+    message: string,
+    onConfirm: () => void,
+    isDelete: boolean = false
+  ) => {
+    setAlertModal({
+      visible: true,
+      message: `${title}\n${message}`,
+      mode: isDelete ? "delete" : "confirm",
+      onConfirm,
+    });
+  };
+
   const showToast = (
     title: string,
     msg: string,
@@ -922,7 +933,8 @@ export default function AdminStudio({
         } catch (err) {
           showAlert("ผิดพลาด", `เกิดข้อผิดพลาดในการเชื่อมต่อ: ${err}`);
         }
-      }
+      },
+      true
     );
   };
 
@@ -1348,7 +1360,7 @@ export default function AdminStudio({
         showToast("ลบคำร้องเรียบร้อย", filename);
         await refreshSubmissionsData();
       }
-    });
+    }, true);
   };
 
   const submitSimUserSubmission = async () => {
@@ -6124,6 +6136,107 @@ export default function AdminStudio({
                 onPress={() => setAdminModalOpen(false)}
               >
                 <Text style={[styles.btnText, styles.btnGhostText]}>ปิดหน้าต่าง</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* ================= CUSTOM ALERT / CONFIRM MODAL ================= */}
+      <Modal
+        visible={alertModal.visible}
+        transparent
+        animationType="fade"
+        onRequestClose={() =>
+          setAlertModal((prev) => ({ ...prev, visible: false }))
+        }
+      >
+        <View
+          style={{
+            flex: 1,
+            justifyContent: "center",
+            alignItems: "center",
+            padding: 24,
+            backgroundColor: "rgba(15, 23, 42, 0.48)",
+          }}
+        >
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="ปิดหน้าต่างแจ้งเตือน"
+            onPress={() => setAlertModal((prev) => ({ ...prev, visible: false }))}
+            style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0 }}
+          />
+          <View
+            style={{
+              width: "100%",
+              maxWidth: 420,
+              padding: 22,
+              borderRadius: 18,
+              backgroundColor: "#ffffff",
+              elevation: 12,
+              shadowColor: "#000000",
+              shadowOpacity: 0.2,
+              shadowRadius: 18,
+              shadowOffset: { width: 0, height: 8 },
+            }}
+          >
+            <Text
+              style={{
+                color: "#1f2937",
+                fontSize: 15,
+                lineHeight: 24,
+                textAlign: "center",
+                whiteSpace: "pre-line",
+              } as any}
+            >
+              {alertModal.message}
+            </Text>
+
+            <View
+              style={{
+                flexDirection: "row",
+                justifyContent: "flex-end",
+                gap: 10,
+                marginTop: 22,
+              }}
+            >
+              {alertModal.mode !== "alert" && (
+                <TouchableOpacity
+                  onPress={() => setAlertModal((prev) => ({ ...prev, visible: false }))}
+                  style={{
+                    flex: 1,
+                    alignItems: "center",
+                    paddingVertical: 11,
+                    borderRadius: 10,
+                    backgroundColor: "#f3f4f6",
+                  }}
+                >
+                  <Text style={{ color: "#4b5563", fontSize: 14, fontWeight: "600" }}>
+                    ยกเลิก
+                  </Text>
+                </TouchableOpacity>
+              )}
+              <TouchableOpacity
+                onPress={() => {
+                  const callback = alertModal.onConfirm;
+                  setAlertModal((prev) => ({ ...prev, visible: false }));
+                  callback?.();
+                }}
+                style={{
+                  flex: 1,
+                  alignItems: "center",
+                  paddingVertical: 11,
+                  borderRadius: 10,
+                  backgroundColor: alertModal.mode === "delete" ? "#dc2626" : "#2563eb",
+                }}
+              >
+                <Text style={{ color: "#ffffff", fontSize: 14, fontWeight: "700" }}>
+                  {alertModal.mode === "delete"
+                    ? "ลบ"
+                    : alertModal.mode === "confirm"
+                    ? "ยืนยัน"
+                    : "ตกลง"}
+                </Text>
               </TouchableOpacity>
             </View>
           </View>

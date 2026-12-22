@@ -927,4 +927,77 @@ export const styles = StyleSheet.create({
     marginTop: 2,
     fontFamily: "NotoSansThai",
   },
+
+  // ================= CUSTOM ALERT / CONFIRM CARD =================
+  alertOverlay: {
+    flex: 1,
+    backgroundColor: "rgba(0, 0, 0, 0.45)",
+    justifyContent: "center",
+    alignItems: "center",
+    padding: 16,
+  },
+  alertCard: {
+    backgroundColor: "#ffffff",
+    width: "100%",
+    maxWidth: 360,
+    borderRadius: 12,
+    padding: 22,
+    borderWidth: 1,
+    borderColor: "#e5e7eb",
+    shadowColor: "#000",
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.15,
+    shadowRadius: 18,
+    elevation: 10,
+  },
+  alertMessage: {
+    color: "#000000",
+    fontSize: 14.5,
+    lineHeight: 22,
+    marginBottom: 20,
+    fontFamily: "NotoSansThai",
+  },
+  alertActions: {
+    flexDirection: "row",
+    justifyContent: "flex-end",
+    gap: 10,
+  },
+  alertBtn: {
+    paddingVertical: 8,
+    paddingHorizontal: 18,
+    borderRadius: 8,
+    borderWidth: 1,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  alertBtnCancel: {
+    backgroundColor: "#f3f4f6",
+    borderColor: "#d1d5db",
+  },
+  alertBtnCancelText: {
+    color: "#000000",
+    fontSize: 13,
+    fontWeight: "600",
+    fontFamily: "NotoSansThaiBold",
+  },
+  alertBtnConfirm: {
+    backgroundColor: "#000000",
+    borderColor: "#000000",
+  },
+  alertBtnConfirmText: {
+    color: "#ffffff",
+    fontSize: 13,
+    fontWeight: "600",
+    fontFamily: "NotoSansThaiBold",
+  },
+  alertBtnDelete: {
+    backgroundColor: "#dc2626",
+    borderColor: "#dc2626",
+  },
+  alertBtnDeleteText: {
+    color: "#ffffff",
+    fontSize: 13,
+    fontWeight: "600",
+    fontFamily: "NotoSansThaiBold",
+  },
 });
