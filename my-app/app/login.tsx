@@ -1,3 +1,4 @@
+
 import React, { useState, useEffect } from "react";
 import {
   View,
@@ -53,7 +54,9 @@ export default function LoginScreen() {
   const [passwordError, setPasswordError] = useState("");
   const [loginError, setLoginError] = useState("");
 
-  const redirectUri = makeRedirectUri();
+  const redirectUri = makeRedirectUri({
+    path: "login",
+  });
 
   // 1. Google Auth Request
   const [googleReq, googleRes, promptGoogle] = useAuthRequest(
@@ -177,6 +180,34 @@ export default function LoginScreen() {
       handleSocialBackendAuth("github", githubRes.params.code);
     }
   }, [githubRes]);
+
+  // ดักรับ ?code= กรณีเปิดบนเว็บแบบ Redirect แท็บเดิม (เลี่ยงปัญหา Popup / COOP)
+  useEffect(() => {
+    if (Platform.OS === "web" && typeof window !== "undefined") {
+      const params = new URLSearchParams(window.location.search);
+      const code = params.get("code");
+      const error = params.get("error");
+      const provider = window.sessionStorage.getItem("social_provider") as
+        | "google"
+        | "line"
+        | "discord"
+        | "github"
+        | null;
+
+      if (error) {
+        setLoginError(`เข้าสู่ระบบไม่สำเร็จ: ${error}`);
+        window.history.replaceState({}, document.title, window.location.pathname);
+        window.sessionStorage.removeItem("social_provider");
+        return;
+      }
+
+      if (code && provider) {
+        window.history.replaceState({}, document.title, window.location.pathname);
+        window.sessionStorage.removeItem("social_provider");
+        handleSocialBackendAuth(provider, code);
+      }
+    }
+  }, []);
 
   const clearErrors = () => {
     setEmailError("");
@@ -339,7 +370,15 @@ export default function LoginScreen() {
                   style={styles.socialBtn}
                   activeOpacity={0.7}
                   disabled={!googleReq || isBusy}
-                  onPress={() => { clearErrors(); promptGoogle(); }}
+                  onPress={() => {
+                    clearErrors();
+                    if (Platform.OS === "web" && googleReq?.url) {
+                      window.sessionStorage.setItem("social_provider", "google");
+                      window.location.href = googleReq.url;
+                    } else {
+                      promptGoogle();
+                    }
+                  }}
                 >
                   {socialLoading === "google" ? (
                     <ActivityIndicator size="small" color={ORANGE} />
@@ -353,7 +392,15 @@ export default function LoginScreen() {
                   style={styles.socialBtn}
                   activeOpacity={0.7}
                   disabled={!lineReq || isBusy}
-                  onPress={() => { clearErrors(); promptLine(); }}
+                  onPress={() => {
+                    clearErrors();
+                    if (Platform.OS === "web" && lineReq?.url) {
+                      window.sessionStorage.setItem("social_provider", "line");
+                      window.location.href = lineReq.url;
+                    } else {
+                      promptLine();
+                    }
+                  }}
                 >
                   {socialLoading === "line" ? (
                     <ActivityIndicator size="small" color="#06C755" />
@@ -367,7 +414,15 @@ export default function LoginScreen() {
                   style={styles.socialBtn}
                   activeOpacity={0.7}
                   disabled={!discordReq || isBusy}
-                  onPress={() => { clearErrors(); promptDiscord(); }}
+                  onPress={() => {
+                    clearErrors();
+                    if (Platform.OS === "web" && discordReq?.url) {
+                      window.sessionStorage.setItem("social_provider", "discord");
+                      window.location.href = discordReq.url;
+                    } else {
+                      promptDiscord();
+                    }
+                  }}
                 >
                   {socialLoading === "discord" ? (
                     <ActivityIndicator size="small" color="#5865F2" />
@@ -381,7 +436,15 @@ export default function LoginScreen() {
                   style={styles.socialBtn}
                   activeOpacity={0.7}
                   disabled={!githubReq || isBusy}
-                  onPress={() => { clearErrors(); promptGitHub(); }}
+                  onPress={() => {
+                    clearErrors();
+                    if (Platform.OS === "web" && githubReq?.url) {
+                      window.sessionStorage.setItem("social_provider", "github");
+                      window.location.href = githubReq.url;
+                    } else {
+                      promptGitHub();
+                    }
+                  }}
                 >
                   {socialLoading === "github" ? (
                     <ActivityIndicator size="small" color="#24292F" />
