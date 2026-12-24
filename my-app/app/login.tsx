@@ -74,6 +74,7 @@ export default function LoginScreen() {
       clientId: process.env.EXPO_PUBLIC_LINE_CHANNEL_ID || "",
       scopes: ["profile", "openid", "email"],
       redirectUri,
+      usePKCE: false,
     },
     lineDiscovery
   );
