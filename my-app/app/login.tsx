@@ -193,6 +193,7 @@ export default function LoginScreen() {
         | "discord"
         | "github"
         | null;
+      const codeVerifier = window.sessionStorage.getItem("social_code_verifier") || "";
 
       if (error) {
         setLoginError(`เข้าสู่ระบบไม่สำเร็จ: ${error}`);
@@ -204,7 +205,8 @@ export default function LoginScreen() {
       if (code && provider) {
         window.history.replaceState({}, document.title, window.location.pathname);
         window.sessionStorage.removeItem("social_provider");
-        handleSocialBackendAuth(provider, code);
+        window.sessionStorage.removeItem("social_code_verifier");
+        handleSocialBackendAuth(provider, code, codeVerifier);
       }
     }
   }, []);
@@ -374,6 +376,7 @@ export default function LoginScreen() {
                     clearErrors();
                     if (Platform.OS === "web" && googleReq?.url) {
                       window.sessionStorage.setItem("social_provider", "google");
+                      window.sessionStorage.setItem("social_code_verifier", googleReq.codeVerifier || "");
                       window.location.href = googleReq.url;
                     } else {
                       promptGoogle();
@@ -396,6 +399,7 @@ export default function LoginScreen() {
                     clearErrors();
                     if (Platform.OS === "web" && lineReq?.url) {
                       window.sessionStorage.setItem("social_provider", "line");
+                      window.sessionStorage.setItem("social_code_verifier", lineReq.codeVerifier || "");
                       window.location.href = lineReq.url;
                     } else {
                       promptLine();
@@ -418,6 +422,7 @@ export default function LoginScreen() {
                     clearErrors();
                     if (Platform.OS === "web" && discordReq?.url) {
                       window.sessionStorage.setItem("social_provider", "discord");
+                      window.sessionStorage.setItem("social_code_verifier", discordReq.codeVerifier || "");
                       window.location.href = discordReq.url;
                     } else {
                       promptDiscord();
