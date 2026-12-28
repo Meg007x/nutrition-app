@@ -149,6 +149,25 @@ export default function LoginScreen() {
           },
         });
       } else {
+        if (data.account_linked === true) {
+          const providerNames: Record<typeof provider, string> = {
+            google: "Google",
+            line: "LINE",
+            discord: "Discord",
+            github: "GitHub",
+          };
+          const providerName = providerNames[provider];
+
+          await AsyncStorage.setItem(
+            "pendingTopToast",
+            JSON.stringify({
+              type: "linked",
+              title: "พบบัญชีที่ตรงกับอีเมลในระบบ",
+              subtitle: `เชื่อมต่อบัญชี ${providerName} เสร็จสิ้นแล้ว`,
+              provider: providerName,
+            })
+          );
+        }
         router.replace("/(tabs)/dashboard");
       }
     } catch (error: any) {

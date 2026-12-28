@@ -15,6 +15,7 @@ import { router } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { BASE_URL } from "../../constants/config";
 import { Brand } from "../../constants/theme";
+import TopToast, { type TopToastType } from "../../components/TopToast";
 
 type BackendDashboardDTO = {
   userName: string;
@@ -50,6 +51,13 @@ type StoredUser = {
   email?: string;
 };
 
+type PendingTopToast = {
+  type: TopToastType;
+  title: string;
+  subtitle: string;
+  provider?: string;
+};
+
 const clamp01 = (n: number) => Math.max(0, Math.min(1, n));
 const fmtTHDate = () => new Date().toLocaleDateString("th-TH");
 
@@ -58,6 +66,7 @@ export default function DashboardScreen() {
   const [loading, setLoading] = useState(true);
   const [showStreakModal, setShowStreakModal] = useState(false);
   const [currentUser, setCurrentUser] = useState<StoredUser | null>(null);
+  const [topToast, setTopToast] = useState<PendingTopToast | null>(null);
 
   const userId =
     currentUser?.user_id || currentUser?.email || currentUser?.username || null;
@@ -83,6 +92,29 @@ export default function DashboardScreen() {
     };
 
     loadCurrentUser();
+
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    let mounted = true;
+
+    const loadPendingTopToast = async () => {
+      try {
+        const rawToast = await AsyncStorage.getItem("pendingTopToast");
+        if (!rawToast) return;
+
+        await AsyncStorage.removeItem("pendingTopToast");
+        const parsedToast = JSON.parse(rawToast) as PendingTopToast;
+        if (mounted) setTopToast(parsedToast);
+      } catch (error) {
+        console.log("อ่าน pendingTopToast ไม่ได้:", error);
+      }
+    };
+
+    void loadPendingTopToast();
 
     return () => {
       mounted = false;
@@ -244,6 +276,7 @@ export default function DashboardScreen() {
   }
 
   return (
+  <>
     <SafeAreaView style={styles.safe}>
       <Modal
         visible={showStreakModal}
@@ -498,6 +531,17 @@ export default function DashboardScreen() {
         </View>
       </ScrollView>
     </SafeAreaView>
+    {topToast ? (
+      <TopToast
+        visible
+        type={topToast.type}
+        title={topToast.title}
+        subtitle={topToast.subtitle}
+        provider={topToast.provider}
+        onHide={() => setTopToast(null)}
+      />
+    ) : null}
+  </>
   );
 }
 

@@ -285,6 +285,8 @@ const socialLogin = async (req, res) => {
       code_verifier
     );
 
+    let accountLinked = false;
+
     // 1. ค้นหาจาก provider + provider_id ก่อน
     let user = await db.collection('Users').findOne({
       auth_provider: normalizedProvider,
@@ -294,6 +296,7 @@ const socialLogin = async (req, res) => {
     // 2. ถ้าไม่เจอ แต่ค่ายนี้ส่ง email มา ให้เช็กว่าเคยสมัครด้วย email นี้ไว้หรือยัง
     if (!user && profile.email) {
       user = await db.collection('Users').findOne({ email: profile.email });
+      accountLinked = Boolean(user);
     }
 
     const session = createSession();
@@ -331,6 +334,8 @@ const socialLogin = async (req, res) => {
       return res.status(200).json({
         message: "เข้าสู่ระบบสำเร็จ",
         is_new_user: !user.onboarding_completed,
+        account_linked: accountLinked,
+        provider: normalizedProvider,
         user: { ...userWithoutPassword, access_token: session.token },
       });
     }
@@ -366,6 +371,8 @@ const socialLogin = async (req, res) => {
     return res.status(201).json({
       message: "ยืนยันตัวตนสำเร็จ กรุณากรอกข้อมูลร่างกายเพิ่มเติม",
       is_new_user: true,
+      account_linked: accountLinked,
+      provider: normalizedProvider,
       user: { ...userWithoutPassword, access_token: session.token },
     });
   } catch (error) {
