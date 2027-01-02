@@ -12,6 +12,8 @@ import {
 import { Ionicons } from "@expo/vector-icons";
 import { router, useLocalSearchParams } from "expo-router";
 import axios from "axios";
+import UserSubmissionFormModal from "../components/UserSubmissionFormModal";
+import SubmissionPendingModal, { type SubmissionItemType } from "../components/SubmissionPendingModal";
 
 import { BASE_URL, API_BASE_URL } from "../constants/config";
 
@@ -55,6 +57,11 @@ export default function FoodDetailScreen() {
     "nutrition"
   );
   const [error, setError] = useState("");
+  const [showSubmissionForm, setShowSubmissionForm] = useState(false);
+  const [pendingSubmission, setPendingSubmission] = useState<{
+    itemType: SubmissionItemType;
+    itemName: string;
+  } | null>(null);
 
   useEffect(() => {
     loadFoodDetail();
@@ -400,9 +407,45 @@ export default function FoodDetailScreen() {
                 </Text>
               </View>
             )}
+            <TouchableOpacity
+              onPress={() => setShowSubmissionForm(true)}
+              activeOpacity={0.8}
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "center",
+                gap: 8,
+                marginTop: 16,
+                paddingVertical: 12,
+                borderRadius: 13,
+                borderWidth: 1,
+                borderColor: "#F0D8A7",
+                backgroundColor: "#FFF9EC",
+              }}
+            >
+              <Ionicons name="add-circle-outline" size={19} color="#F5A400" />
+              <Text style={{ color: "#985A00", fontSize: 13, fontWeight: "700" }}>
+                ไม่พบวัตถุดิบที่ต้องการ? ส่งคำร้องเพิ่ม
+              </Text>
+            </TouchableOpacity>
           </View>
         )}
       </ScrollView>
+      <UserSubmissionFormModal
+        visible={showSubmissionForm}
+        initialType="ingredient"
+        onClose={() => setShowSubmissionForm(false)}
+        onSubmitted={(itemType, itemName) => {
+          setShowSubmissionForm(false);
+          setPendingSubmission({ itemType, itemName });
+        }}
+      />
+      <SubmissionPendingModal
+        visible={pendingSubmission !== null}
+        itemType={pendingSubmission?.itemType || "ingredient"}
+        itemName={pendingSubmission?.itemName}
+        onClose={() => setPendingSubmission(null)}
+      />
     </SafeAreaView>
   );
 }

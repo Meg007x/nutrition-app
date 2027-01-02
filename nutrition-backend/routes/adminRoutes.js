@@ -3,8 +3,15 @@ const multer = require('multer');
 const path = require('path');
 const fs = require('fs');
 const adminController = require('../controllers/adminController');
+const authenticateUser = require('../middleware/authenticateUser');
 
 const router = express.Router();
+const requireAdmin = (req, res, next) => {
+  if (req.user?.role !== 'admin') {
+    return res.status(403).json({ success: false, message: 'ต้องใช้สิทธิ์ผู้ดูแลระบบ' });
+  }
+  return next();
+};
 
 // ตั้งค่า Multer สำหรับอ่านไฟล์นำเข้า (CSV/Excel/JSON) ใน Memory
 const memoryUpload = multer({ storage: multer.memoryStorage() });
@@ -24,13 +31,16 @@ const imageStorage = multer.diskStorage({
 const imageUpload = multer({ storage: imageStorage, limits: { fileSize: 10 * 1024 * 1024 } });
 
 // อัปโหลดรูปภาพเมนูขึ้น Server
-router.post('/upload-image', imageUpload.single('image'), adminController.uploadFoodImage);
+router.post('/upload-image', authenticateUser, imageUpload.single('image'), adminController.uploadFoodImage);
 
 // ข้อเสนอจากผู้ใช้ (MongoDB: UserSubmissions)
-router.post('/submissions/receive', adminController.receiveUserSubmission);
-router.get('/submissions', adminController.listUserSubmissions);
-router.post('/submissions/approve', adminController.approveUserSubmission);
-router.delete('/submissions/:filename', adminController.rejectUserSubmission);
+router.post('/submissions/receive', authenticateUser, adminController.receiveUserSubmission);
+router.get('/submissions/:id/messages', authenticateUser, adminController.getSubmissionMessages);
+router.post('/submissions/:id/messages', authenticateUser, adminController.createSubmissionMessage);
+router.get('/submissions', authenticateUser, requireAdmin, adminController.listUserSubmissions);
+router.post('/submissions/approve', authenticateUser, requireAdmin, adminController.approveUserSubmission);
+router.post('/submissions/reject', authenticateUser, requireAdmin, adminController.rejectUserSubmissionWithReason);
+router.delete('/submissions/:filename', authenticateUser, requireAdmin, adminController.rejectUserSubmission);
 
 // นำเข้า / แปลงไฟล์ (Preview -> Commit ลง MongoDB)
 router.post('/import/preview', memoryUpload.single('file'), adminController.previewImportFile);

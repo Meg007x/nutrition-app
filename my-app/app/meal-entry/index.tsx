@@ -14,6 +14,8 @@ import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { Ionicons } from "@expo/vector-icons";
 import { BASE_URL } from "../../constants/config";
+import UserSubmissionFormModal from "../../components/UserSubmissionFormModal";
+import SubmissionPendingModal, { type SubmissionItemType } from "../../components/SubmissionPendingModal";
 
 const ORANGE = "#F28A1A";
 const BG = "#F4F4F4";
@@ -86,6 +88,11 @@ export default function MealEntryScreen() {
   const [items, setItems] = useState<ScanSessionItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [savingMeal, setSavingMeal] = useState(false);
+  const [showSubmissionForm, setShowSubmissionForm] = useState(false);
+  const [pendingSubmission, setPendingSubmission] = useState<{
+    itemType: SubmissionItemType;
+    itemName: string;
+  } | null>(null);
 
   const selectedDate = useMemo(() => {
     return date ? String(date) : getTodayString();
@@ -265,6 +272,16 @@ export default function MealEntryScreen() {
         <Text style={styles.addButtonText}>เพิ่มรายการอาหาร</Text>
       </TouchableOpacity>
 
+      <TouchableOpacity
+        onPress={() => setShowSubmissionForm(true)}
+        activeOpacity={0.75}
+        style={{ alignSelf: "center", paddingVertical: 10, paddingHorizontal: 14 }}
+      >
+        <Text style={{ color: "#A56300", fontSize: 13, fontWeight: "700" }}>
+          หาเมนูหรือวัตถุดิบไม่เจอ? ส่งคำร้องเพิ่ม
+        </Text>
+      </TouchableOpacity>
+
       <Text style={styles.sectionTitle}>รายการอาหารในมื้อนี้</Text>
 
       {loading ? (
@@ -296,6 +313,21 @@ export default function MealEntryScreen() {
           </Text>
         </TouchableOpacity>
       </View>
+      <UserSubmissionFormModal
+        visible={showSubmissionForm}
+        initialType="menu"
+        onClose={() => setShowSubmissionForm(false)}
+        onSubmitted={(itemType, itemName) => {
+          setShowSubmissionForm(false);
+          setPendingSubmission({ itemType, itemName });
+        }}
+      />
+      <SubmissionPendingModal
+        visible={pendingSubmission !== null}
+        itemType={pendingSubmission?.itemType || "menu"}
+        itemName={pendingSubmission?.itemName}
+        onClose={() => setPendingSubmission(null)}
+      />
     </SafeAreaView>
   );
 }

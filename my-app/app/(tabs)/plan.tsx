@@ -33,6 +33,8 @@ import {
 } from "expo-router";
 
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import UserSubmissionFormModal from "../../components/UserSubmissionFormModal";
+import SubmissionPendingModal, { type SubmissionItemType } from "../../components/SubmissionPendingModal";
 
 import {
   getUserPlan,
@@ -405,6 +407,12 @@ export default function PlanScreen() {
 
   const [showModal, setShowModal] =
     useState(false);
+  const [showSubmissionForm, setShowSubmissionForm] = useState(false);
+  const [submissionInitialName, setSubmissionInitialName] = useState("");
+  const [pendingSubmission, setPendingSubmission] = useState<{
+    itemType: SubmissionItemType;
+    itemName: string;
+  } | null>(null);
 
   const [selSlot, setSelSlot] =
     useState<{
@@ -1360,6 +1368,12 @@ export default function PlanScreen() {
 
     void loadFoodCategories();
     loadDefaultFoods();
+  }
+
+  function openMenuSubmission() {
+    setSubmissionInitialName(searchQ.trim());
+    setShowModal(false);
+    setShowSubmissionForm(true);
   }
 
   async function loadFoodCategories() {
@@ -3699,6 +3713,25 @@ export default function PlanScreen() {
                         ? "ค้นหาเมนูไม่สำเร็จ"
                         : "ไม่พบอาหาร"}
                   </Text>
+                  <TouchableOpacity
+                    onPress={openMenuSubmission}
+                    activeOpacity={0.8}
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 7,
+                      marginTop: 16,
+                      paddingVertical: 11,
+                      paddingHorizontal: 15,
+                      borderRadius: 13,
+                      backgroundColor: "#FFF4DE",
+                    }}
+                  >
+                    <Ionicons name="add-circle-outline" size={19} color={ORANGE} />
+                    <Text style={{ color: "#9A5A00", fontSize: 13, fontWeight: "700" }}>
+                      ส่งคำร้องเพิ่มเมนูอาหาร
+                    </Text>
+                  </TouchableOpacity>
                 </View>
               ) : searchQ.length ===
                 0 ? (
@@ -3973,6 +4006,22 @@ export default function PlanScreen() {
           </ScrollView>
         </SafeAreaView>
       </Modal>
+      <UserSubmissionFormModal
+        visible={showSubmissionForm}
+        initialType="menu"
+        initialName={submissionInitialName}
+        onClose={() => setShowSubmissionForm(false)}
+        onSubmitted={(itemType, itemName) => {
+          setShowSubmissionForm(false);
+          setPendingSubmission({ itemType, itemName });
+        }}
+      />
+      <SubmissionPendingModal
+        visible={pendingSubmission !== null}
+        itemType={pendingSubmission?.itemType || "menu"}
+        itemName={pendingSubmission?.itemName}
+        onClose={() => setPendingSubmission(null)}
+      />
     </SafeAreaView>
   );
 }

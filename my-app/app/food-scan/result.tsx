@@ -18,6 +18,8 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useLocalSearchParams, router } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { BASE_URL } from "../../constants/config";
+import UserSubmissionFormModal from "../../components/UserSubmissionFormModal";
+import SubmissionPendingModal, { type SubmissionItemType } from "../../components/SubmissionPendingModal";
 
 type TabKey = "nutrition" | "ingredients";
 
@@ -295,6 +297,11 @@ export default function ResultScreen() {
   const [showPortionModal, setShowPortionModal] = useState(false);
   const [showMealModal, setShowMealModal] = useState(false);
   const [showDeleteConfirmModal, setShowDeleteConfirmModal] = useState(false);
+  const [showSubmissionForm, setShowSubmissionForm] = useState(false);
+  const [pendingSubmission, setPendingSubmission] = useState<{
+    itemType: SubmissionItemType;
+    itemName: string;
+  } | null>(null);
 
 
   const [dailyConsumed, setDailyConsumed] = useState({
@@ -1027,7 +1034,27 @@ const handleSave = async () => {
                   ไม่พบข้อมูลส่วนผสม
                 </Text>
               )}
-
+              <TouchableOpacity
+                onPress={() => setShowSubmissionForm(true)}
+                activeOpacity={0.8}
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  gap: 8,
+                  marginTop: 16,
+                  paddingVertical: 12,
+                  borderRadius: 13,
+                  borderWidth: 1,
+                  borderColor: "#F0D8A7",
+                  backgroundColor: "#FFF9EC",
+                }}
+              >
+                <Ionicons name="add-circle-outline" size={19} color={ORANGE} />
+                <Text style={{ color: "#985A00", fontSize: 13, fontWeight: "700" }}>
+                  ไม่พบวัตถุดิบที่ต้องการ? ส่งคำร้องเพิ่ม
+                </Text>
+              </TouchableOpacity>
             </View>
           )}
 
@@ -1201,6 +1228,21 @@ const handleSave = async () => {
           </Pressable>
         </Pressable>
       </Modal>
+      <UserSubmissionFormModal
+        visible={showSubmissionForm}
+        initialType="ingredient"
+        onClose={() => setShowSubmissionForm(false)}
+        onSubmitted={(itemType, itemName) => {
+          setShowSubmissionForm(false);
+          setPendingSubmission({ itemType, itemName });
+        }}
+      />
+      <SubmissionPendingModal
+        visible={pendingSubmission !== null}
+        itemType={pendingSubmission?.itemType || "ingredient"}
+        itemName={pendingSubmission?.itemName}
+        onClose={() => setPendingSubmission(null)}
+      />
     </SafeAreaView>
   );
 }

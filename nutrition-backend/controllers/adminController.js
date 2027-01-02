@@ -2,11 +2,13 @@ const path = require('path');
 const crypto = require('crypto');
 const mongoose = require('mongoose');
 const bcrypt = require('bcryptjs');
+const Notification = require('../models/Notification');
 
 const FOODS_COLLECTION = 'MasterFood';
 const INGREDIENTS_COLLECTION = 'Ingredients';
 const USERS_COLLECTION = 'Users';
 const SUBMISSIONS_COLLECTION = 'UserSubmissions';
+const SUPPORT_MESSAGES_COLLECTION = 'SupportMessages';
 
 // ==========================================
 // 1. กฎสารก่อภูมิแพ้ & หมวดหมู่วัตถุดิบ
@@ -72,6 +74,34 @@ const getDb = () => {
     throw new Error('ยังไม่ได้เชื่อมต่อ MongoDB');
   }
   return mongoose.connection.db;
+};
+
+const getSubmissionOwnerId = (submission) => {
+  const rawId = submission?.user_id || submission?.submitted_by;
+  const userId = String(rawId || '').trim();
+  return userId && userId !== 'app_user' ? userId : null;
+};
+
+const createSubmissionNotification = async (submission, type, title, message) => {
+  const userId = getSubmissionOwnerId(submission);
+  if (!userId) return;
+
+  try {
+    const now = new Date();
+    await new Notification({
+      user_id: userId,
+      type,
+      title,
+      message,
+      isRead: false,
+      submission_id: String(submission._id),
+      item_name: submission.name || '',
+      createdAt: now,
+    }).save();
+  } catch (error) {
+    // Notification failure should not roll back a completed review action.
+    console.error('ไม่สามารถสร้างการแจ้งเตือนคำร้องได้:', error);
+  }
 };
 
 const getUsersCollection = async () => {
@@ -201,17 +231,52 @@ exports.receiveUserSubmission = async (req, res) => {
       name = '',
       name_en = '',
       category_type = '',
+      category_type_label = '',
+      category_group = '',
+      category_group_label = '',
+      sub_category = '',
+      sub_category_label = '',
+      serving_base,
       kcal = 0,
       protein_g = 0,
       carb_g = 0,
       fat_g = 0,
-      ingredients = [],
+      fiber_g = 0,
+      sodium_mg = 0,
+      ingredients,
+      ingredients_text = '',
       images = [],
+      allergens_summary,
+      allergens,
+      keywords,
+      description = '',
       submitted_by = 'app_user',
     } = req.body;
 
     const cleanName = String(name).trim();
     if (!cleanName) return res.status(400).json({ detail: 'กรุณาระบุชื่อเมนูหรือวัตถุดิบ' });
+
+    const ingredientValues = Array.isArray(ingredients)
+      ? ingredients
+      : ingredients === undefined && typeof ingredients_text === 'string'
+        ? ingredients_text.split(',')
+        : [];
+    const allergenValues = Array.isArray(allergens_summary)
+      ? allergens_summary
+      : Array.isArray(allergens)
+        ? allergens
+        : [];
+    const keywordValues = Array.isArray(keywords)
+      ? keywords
+      : typeof keywords === 'string'
+        ? keywords.split(',')
+        : [];
+    const servingBase = serving_base && typeof serving_base === 'object'
+      ? {
+          qty: toFloat(serving_base.qty),
+          unit: String(serving_base.unit || '').trim(),
+        }
+      : { qty: 100, unit: 'g' };
 
     const subId = `sub_${shortId()}`;
     const doc = {
@@ -220,11 +285,30 @@ exports.receiveUserSubmission = async (req, res) => {
       name: cleanName,
       name_en: String(name_en || '').trim(),
       category_type: String(category_type || '').trim(),
-      nutrition_per_100g: { kcal: toFloat(kcal), protein_g: toFloat(protein_g), carb_g: toFloat(carb_g), fat_g: toFloat(fat_g) },
-      ingredients: (ingredients || []).map((x) => String(x).trim()).filter(Boolean),
-      images: (images || []).map((x) => String(x).trim()).filter(Boolean),
-      submitted_by: submitted_by || 'app_user',
+      category_type_label: String(category_type_label || '').trim(),
+      category_group: String(category_group || '').trim(),
+      category_group_label: String(category_group_label || '').trim(),
+      sub_category: String(sub_category || '').trim(),
+      sub_category_label: String(sub_category_label || '').trim(),
+      description: String(description || '').trim(),
+      serving_base: servingBase,
+      nutrition_per_100g: {
+        kcal: toFloat(kcal),
+        protein_g: toFloat(protein_g),
+        carb_g: toFloat(carb_g),
+        fat_g: toFloat(fat_g),
+        fiber_g: toFloat(fiber_g),
+        sodium_mg: toFloat(sodium_mg),
+      },
+      ingredients: ingredientValues.map((x) => String(x).trim()).filter(Boolean),
+      images: (Array.isArray(images) ? images : []).map((x) => String(x).trim()).filter(Boolean),
+      allergens_summary: allergenValues,
+      allergens: allergenValues,
+      keywords: keywordValues.map((x) => String(x).trim()).filter(Boolean),
+      submitted_by: req.user?.user_id || String(req.user?._id || '') || submitted_by || 'app_user',
       submitted_at: new Date().toISOString(),
+      status: 'pending',
+      reviewed_at: null,
     };
 
     await db.collection(SUBMISSIONS_COLLECTION).insertOne(doc);
@@ -242,7 +326,10 @@ exports.receiveUserSubmission = async (req, res) => {
 exports.listUserSubmissions = async (req, res) => {
   try {
     const db = getDb();
-    const docs = await db.collection(SUBMISSIONS_COLLECTION).find({}).sort({ submitted_at: -1 }).toArray();
+    const docs = await db.collection(SUBMISSIONS_COLLECTION)
+      .find({ status: { $nin: ['approved', 'rejected'] } })
+      .sort({ submitted_at: -1 })
+      .toArray();
     const result = await Promise.all(
       docs.map(async (doc) => ({
         ...doc,
@@ -329,8 +416,53 @@ exports.approveUserSubmission = async (req, res) => {
       await db.collection(INGREDIENTS_COLLECTION).insertOne(doc);
     }
 
-    await db.collection(SUBMISSIONS_COLLECTION).deleteOne({ _id: subId });
+    await db.collection(SUBMISSIONS_COLLECTION).updateOne(
+      { _id: subId },
+      { $set: { status: 'approved', reviewed_at: now } }
+    );
+    await createSubmissionNotification(
+      subDoc,
+      'submission_approved',
+      'คำร้องได้รับการอนุมัติ',
+      `คำร้องของคุณได้รับการอนุมัติและเพิ่มลงในระบบแล้ว: ${name}`
+    );
     return res.json({ status: 'approved', target_type: targetType, new_filename: newId, new_id: newId, name });
+  } catch (err) {
+    return res.status(500).json({ detail: err.message });
+  }
+};
+
+exports.rejectUserSubmissionWithReason = async (req, res) => {
+  try {
+    const db = getDb();
+    const subId = cleanIdParam(req.body?.id || req.body?.filename);
+    const reason = String(req.body?.reason || '').trim();
+
+    if (!subId) return res.status(400).json({ detail: 'กรุณาระบุ id หรือ filename ของคำร้อง' });
+    if (!reason) return res.status(400).json({ detail: 'กรุณาระบุเหตุผลในการปฏิเสธ' });
+
+    const subDoc = await db.collection(SUBMISSIONS_COLLECTION).findOne({ _id: subId });
+    if (!subDoc) return res.status(404).json({ detail: 'ไม่พบรายการคำร้องนี้' });
+
+    const reviewedAt = new Date();
+    await db.collection(SUBMISSIONS_COLLECTION).updateOne(
+      { _id: subId },
+      { $set: { status: 'rejected', reject_reason: reason, reviewed_at: reviewedAt } }
+    );
+
+    await createSubmissionNotification(
+      subDoc,
+      'submission_rejected',
+      'คำร้องถูกปฏิเสธ',
+      `คำร้อง "${subDoc.name || ''}" ถูกปฏิเสธ: ${reason}`
+    );
+
+    return res.json({
+      status: 'rejected',
+      submission_id: subId,
+      reject_reason: reason,
+      reviewed_at: reviewedAt,
+    });
   } catch (err) {
     return res.status(500).json({ detail: err.message });
   }
@@ -343,6 +475,83 @@ exports.rejectUserSubmission = async (req, res) => {
     const delRes = await db.collection(SUBMISSIONS_COLLECTION).deleteOne({ _id: subId });
     if (!delRes.deletedCount) return res.status(404).json({ detail: 'ไม่พบรายการคำร้องนี้' });
     return res.json({ status: 'rejected' });
+  } catch (err) {
+    return res.status(500).json({ detail: err.message });
+  }
+};
+
+exports.getSubmissionMessages = async (req, res) => {
+  try {
+    const db = getDb();
+    const submissionId = cleanIdParam(req.params.id);
+    const submission = await db.collection(SUBMISSIONS_COLLECTION).findOne({ _id: submissionId });
+    const isAdmin = req.user?.role === 'admin';
+
+    if (!submission && !isAdmin) {
+      return res.status(404).json({ detail: 'ไม่พบรายการคำร้องนี้' });
+    }
+    if (submission && !isAdmin && getSubmissionOwnerId(submission) !== String(req.user?.user_id || '')) {
+      return res.status(403).json({ detail: 'ไม่มีสิทธิ์อ่านข้อความของคำร้องนี้' });
+    }
+
+    const messages = await db.collection(SUPPORT_MESSAGES_COLLECTION)
+      .find({ submission_id: submissionId })
+      .sort({ created_at: 1 })
+      .toArray();
+
+    return res.json({
+      submission: submission ? {
+        submission_id: submissionId,
+        name: submission.name || '',
+        status: submission.status || 'pending',
+        reject_reason: submission.reject_reason || '',
+        item_type: submission.item_type || 'menu',
+      } : null,
+      messages,
+    });
+  } catch (err) {
+    return res.status(500).json({ detail: err.message });
+  }
+};
+
+exports.createSubmissionMessage = async (req, res) => {
+  try {
+    const db = getDb();
+    const submissionId = cleanIdParam(req.params.id);
+    const text = String(req.body?.text || '').trim();
+    const senderRole = String(req.body?.sender_role || '').trim();
+    const authenticatedId = String(req.user?.user_id || req.user?._id || '').trim();
+    const authenticatedRole = req.user?.role === 'admin' ? 'admin' : 'user';
+
+    if (!text) return res.status(400).json({ detail: 'กรุณาระบุข้อความ' });
+    if (!['user', 'admin'].includes(senderRole)) {
+      return res.status(400).json({ detail: 'sender_role ต้องเป็น user หรือ admin' });
+    }
+    if (senderRole !== authenticatedRole) {
+      return res.status(403).json({ detail: 'ไม่มีสิทธิ์ส่งข้อความในฐานะนี้' });
+    }
+
+    const submission = await db.collection(SUBMISSIONS_COLLECTION).findOne({ _id: submissionId });
+    if (!submission) return res.status(404).json({ detail: 'ไม่พบรายการคำร้องนี้' });
+    if (senderRole === 'user' && getSubmissionOwnerId(submission) !== String(req.user?.user_id || '')) {
+      return res.status(403).json({ detail: 'ไม่มีสิทธิ์ส่งข้อความในคำร้องนี้' });
+    }
+
+    const requestedSenderId = String(req.body?.sender_id || '').trim();
+    if (requestedSenderId && requestedSenderId !== authenticatedId) {
+      return res.status(403).json({ detail: 'sender_id ไม่ตรงกับผู้ใช้ที่เข้าสู่ระบบ' });
+    }
+
+    const message = {
+      submission_id: submissionId,
+      sender_role: senderRole,
+      sender_id: authenticatedId,
+      text,
+      created_at: new Date(),
+    };
+    const result = await db.collection(SUPPORT_MESSAGES_COLLECTION).insertOne(message);
+
+    return res.status(201).json({ message: { ...message, _id: result.insertedId } });
   } catch (err) {
     return res.status(500).json({ detail: err.message });
   }
